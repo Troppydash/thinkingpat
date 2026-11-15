@@ -40,3 +40,5 @@ https://www.desmos.com/calculator/z9bo4weu63
 - river V5: 5 10 20 200 = 300k
 - engine V5
 - mem 16GB
+- info arena gap ./builds/2/thinkingpat ./builds/3/thinkingpat diff +0.0271 +- 0.0153 sb (worse)
+
