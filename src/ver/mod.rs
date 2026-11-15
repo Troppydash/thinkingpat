@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    env, fs,
     path::{Path, PathBuf},
 };
 
@@ -39,7 +39,13 @@ fn get_path<V: ToString, T: Versioned<V>>(version: &V, path: &str) -> PathBuf {
 
 pub fn try_load<V: ToString, T: Versioned<V>>(version: &V, path: &str) -> T {
     let direct_path = get_path::<V, T>(&version, path);
-    let should_cache = T::should_cache(version);
+
+    let env_ignore_cache = match env::var("VER_IGNORE_CACHE") {
+        Err(_) => false,
+        Ok(value) => value.contains(&version.to_string()),
+    };
+    let should_cache = T::should_cache(version) && !env_ignore_cache;
+
     if should_cache && let Ok(bytes) = fs::read(&direct_path) {
         return T::from_bytes(version, path, &bytes);
     }

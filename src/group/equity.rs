@@ -1,16 +1,16 @@
-use rand::{Rng, SeedableRng, rngs::StdRng};
+use rand::{
+    Rng, RngExt,
+    distr::{Distribution, weighted::WeightedIndex},
+    seq::SliceRandom,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     dist::{sample, texture},
-    game::{
-        board::Street,
-        card::{Card, CardSet},
-        showdown,
-    },
+    game::{board::Street, card::CardSet},
     group::{
         group::Group,
-        index::{SuitIndex, choose},
+        index::SuitIndex,
         vectordb::{EquityVector, Linear, U, Vectordb},
     },
     ver::{Versioned, try_load},
@@ -49,10 +49,14 @@ fn kmeans(
     rng: &mut impl Rng,
     get_equity: impl Fn(CardSet, CardSet) -> Vec<f32>,
 ) -> Vec<EquityVector> {
+    // TODO: switch to e-means
     println!(
-        "info kmeans equity {} estimated memory {} MB",
+        "info kmeans street {} samples {} centroids {} bins {} estimated memory {}KB",
         street.to_string(),
-        bins * size_of::<f32>() * num_centroids / 1024 / 1024
+        samples,
+        num_centroids,
+        bins,
+        bins * size_of::<f32>() * num_centroids / 1024
     );
 
     // sample points
@@ -153,6 +157,233 @@ fn kmeans(
     centroids
 }
 
+const EMEANS_EPOCHS: usize = 30;
+const EMEANS_EPS: f32 = 1e-4;
+
+/// e-means (https://e-means.github.io/) for L1 minimization (k-median)
+///
+/// Main difference is e-means keeps EMA per centroid using c = S / N, while we use
+/// weiszfeld weighted sums:
+/// wi = 1 / max(|xi - c|, eps), S <- (1-a) S + a sum(wi xi), N <- (1-a) N + a sum(wi).
+///
+/// Note that weiszfeld's fixed point is the median: c = sum(wi xi) / sum(wi)
+fn emeans(
+    samples: usize,
+    num_centroids: usize,
+    bins: usize,
+    street: Street,
+    rng: &mut impl Rng,
+    get_equity: impl Fn(CardSet, CardSet) -> Vec<f32>,
+) -> Vec<EquityVector> {
+    println!(
+        "info emeans street {} samples {} centroids {} bins {} estimated memory {}KB",
+        street.to_string(),
+        samples,
+        num_centroids,
+        bins,
+        3 * bins * size_of::<f32>() * num_centroids / 1024
+    );
+
+    // sample points
+    let mut points: Vec<EquityVector> = vec![];
+    points.reserve_exact(samples);
+    for _i in 0..samples {
+        let (hand, community) = CardSet::sample2(rng, 2, street.visible_community());
+        let equity = to_cdf(&get_equity(hand, community));
+        points.push(equity);
+    }
+
+    // dedup
+    points.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    points.dedup();
+    let n = points.len();
+    let k = num_centroids;
+    assert!(n >= k);
+
+    // hyperparameters from the e-means scaling laws
+    let epochs = EMEANS_EPOCHS;
+    let (kf, nf, tf) = (k as f64, n as f64, epochs as f64);
+    let batch = (0.035 * kf.powf(0.13) * nf.powf(0.88) * tf.powf(0.81) / 2.0) as usize;
+    let batch = batch.clamp(n.min(256), n);
+    let alpha0 =
+        (0.824 * kf.powf(-0.46) * (batch as f64).powf(0.90) * nf.powf(-0.45) * tf.powf(-0.11))
+            .min(1.5);
+    let batches_per_epoch = n.div_ceil(batch);
+    let total_steps = epochs * batches_per_epoch;
+    println!(
+        "info emeans n {} batch {} alpha0 {:.4} epochs {} steps {}",
+        n, batch, alpha0, epochs, total_steps
+    );
+
+    let mut centroids: Vec<EquityVector> = rand::seq::index::sample(rng, n, k)
+        .into_iter()
+        .map(|i| points[i].clone())
+        .collect();
+
+    // ema state, (S, N)
+    let mut sums: Vec<EquityVector> = vec![vec![0.0; bins]; k];
+    let mut weights: Vec<EquityVector> = vec![vec![0.0; bins]; k];
+
+    // per-batch accumulators
+    let mut batch_sums: Vec<EquityVector> = vec![vec![0.0; bins]; k];
+    let mut batch_weights: Vec<EquityVector> = vec![vec![0.0; bins]; k];
+    let mut batch_touched: Vec<bool> = vec![false; k];
+
+    let mut order: Vec<usize> = (0..n).collect();
+    let mut db = Linear::new();
+    let mut step = 0;
+
+    for epoch in 0..epochs {
+        order.shuffle(rng);
+
+        let mut epoch_counts = vec![0usize; k];
+        let mut epoch_cost = 0.0f64;
+
+        // minibatching
+        for chunk in order.chunks(batch) {
+            // cosine decay alpha0 -> 0.1 alpha0
+            let progress = step as f64 / (total_steps.max(2) - 1) as f64;
+            let alpha =
+                alpha0 * (0.1 + 0.9 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()));
+            let alpha = alpha as f32;
+            step += 1;
+
+            db.reset();
+            db.reserve(k);
+            for (i, centroid) in centroids.iter().enumerate() {
+                db.store(i as u64, centroid);
+            }
+
+            for j in 0..k {
+                if batch_touched[j] {
+                    batch_sums[j].fill(0.0);
+                    batch_weights[j].fill(0.0);
+                    batch_touched[j] = false;
+                }
+            }
+
+            // aggregate batch S, N
+            for &p in chunk {
+                let point = &points[p];
+                let (c, distance) = db.query(point);
+                let c = c as usize;
+                epoch_counts[c] += 1;
+                epoch_cost += distance.abs() as f64;
+                batch_touched[c] = true;
+
+                let centroid = &centroids[c];
+                let (bs, bw) = (&mut batch_sums[c], &mut batch_weights[c]);
+                for d in 0..bins {
+                    let w = 1.0 / (point[d] - centroid[d]).abs().max(EMEANS_EPS);
+                    bs[d] += w * point[d];
+                    bw[d] += w;
+                }
+            }
+
+            // ema update. untouched clusters decay S and N equally, so c is unchanged
+            // and we can skip them.
+            for j in 0..k {
+                if !batch_touched[j] {
+                    continue;
+                }
+
+                let (s, w, c) = (&mut sums[j], &mut weights[j], &mut centroids[j]);
+                for d in 0..bins {
+                    s[d] = (1.0 - alpha) * s[d] + alpha * batch_sums[j][d];
+                    w[d] = (1.0 - alpha) * w[d] + alpha * batch_weights[j][d];
+                    if w[d] > 0.0 {
+                        c[d] = s[d] / w[d];
+                    }
+                }
+            }
+        }
+
+        println!(
+            "info emeans epoch {} within_cluster_l1 {} (during epoch)",
+            epoch, epoch_cost as f32
+        );
+
+        // dead cluster revival: split an active cluster chosen proportional to size
+        let parents = WeightedIndex::new(&epoch_counts).unwrap();
+        let mut revived = 0;
+        for dead in 0..k {
+            if epoch_counts[dead] > 0 {
+                continue;
+            }
+
+            let parent = parents.sample(rng);
+
+            let mut child = centroids[parent].clone();
+            for d in 0..bins {
+                child[d] += rng.random_range(-1e-3..1e-3);
+            }
+
+            centroids[dead] = child;
+            sums[dead].fill(0.0);
+            weights[dead].fill(0.0);
+            revived += 1;
+        }
+
+        if revived > 0 {
+            println!(
+                "info emeans epoch {} revived {} dead clusters",
+                epoch, revived
+            );
+        }
+    }
+
+    // exact median of each cluster
+    db.reset();
+    db.reserve(k);
+    for (i, centroid) in centroids.iter().enumerate() {
+        db.store(i as u64, centroid);
+    }
+
+    let mut members: Vec<Vec<usize>> = vec![vec![]; k];
+    for (i, point) in points.iter().enumerate() {
+        let (c, _distance) = db.query(point);
+        members[c as usize].push(i);
+    }
+
+    let mut dead = 0;
+    for (j, close_points) in members.iter().enumerate() {
+        if close_points.is_empty() {
+            dead += 1;
+            continue;
+        }
+
+        // this is just to prevent allocating
+        let mut values: Vec<f32> = Vec::with_capacity(close_points.len());
+        for d in 0..bins {
+            values.clear();
+            values.extend(close_points.iter().map(|&p| points[p][d]));
+
+            let middle = values.len() / 2;
+            values.select_nth_unstable_by(middle, f32::total_cmp);
+
+            centroids[j][d] = values[middle];
+        }
+    }
+
+    db.reset();
+    db.reserve(k);
+    for (i, centroid) in centroids.iter().enumerate() {
+        db.store(i as u64, centroid);
+    }
+
+    let mut cost = 0.0f64;
+    for point in points.iter() {
+        let (_c, distance) = db.query(point);
+        cost += distance.abs() as f64;
+    }
+    println!(
+        "info emeans final within_cluster_l1 {} dead {}",
+        cost as f32, dead
+    );
+
+    centroids
+}
+
 fn make_db(centroids: &Vec<EquityVector>, bins: usize) -> Box<U> {
     let mut db = Box::new(U::new(bins));
     db.reserve(centroids.len());
@@ -220,7 +451,7 @@ impl Versioned<PreflopGroupVersions> for PreflopGroup {
             let index = SuitIndex::new(2, 0);
             let equity: sample::Preflop = try_load(&sample::SamplePreflopVersions::V1, path);
 
-            let centroids = kmeans(
+            let centroids = emeans(
                 samples,
                 num_centroids,
                 sample::BINS,
@@ -242,7 +473,7 @@ impl Versioned<PreflopGroupVersions> for PreflopGroup {
             let index = SuitIndex::new(2, 0);
             let equity: sample::Preflop = try_load(&sample::SamplePreflopVersions::V1, path);
 
-            let centroids = kmeans(
+            let centroids = emeans(
                 samples,
                 num_centroids,
                 sample::BINS,
@@ -393,7 +624,7 @@ impl Versioned<FlopGroupVersions> for FlopGroup {
             let equity: texture::Flop = try_load(&texture::TextureFlopVersions::V1, path);
             let index = SuitIndex::new(2, 3);
 
-            let centroids = kmeans(
+            let centroids = emeans(
                 samples,
                 num_centroids,
                 texture::BINS,
@@ -415,7 +646,7 @@ impl Versioned<FlopGroupVersions> for FlopGroup {
             let equity: texture::Flop = try_load(&texture::TextureFlopVersions::V1, path);
             let index = SuitIndex::new(2, 3);
 
-            let centroids = kmeans(
+            let centroids = emeans(
                 samples,
                 num_centroids,
                 texture::BINS,
@@ -557,7 +788,7 @@ impl Versioned<TurnGroupVersions> for TurnGroup {
             let equity: texture::Turn = try_load(&texture::TextureTurnVersions::V1, path);
             let index = SuitIndex::new(2, 4);
 
-            let centroids = kmeans(
+            let centroids = emeans(
                 samples,
                 num_centroids,
                 texture::BINS,
@@ -579,7 +810,7 @@ impl Versioned<TurnGroupVersions> for TurnGroup {
             let equity: texture::Turn = try_load(&texture::TextureTurnVersions::V1, path);
             let index = SuitIndex::new(2, 4);
 
-            let centroids = kmeans(
+            let centroids = emeans(
                 samples,
                 num_centroids,
                 texture::BINS,
@@ -719,7 +950,7 @@ impl Versioned<RiverGroupVersions> for RiverGroup {
             let equity: texture::River = try_load(&texture::TextureRiverVersions::V1, path);
             let index = SuitIndex::new(2, 5);
 
-            let centroids = kmeans(
+            let centroids = emeans(
                 samples,
                 num_centroids,
                 1,
@@ -741,7 +972,7 @@ impl Versioned<RiverGroupVersions> for RiverGroup {
             let equity: texture::River = try_load(&texture::TextureRiverVersions::V1, path);
             let index = SuitIndex::new(2, 5);
 
-            let centroids = kmeans(
+            let centroids = emeans(
                 samples,
                 num_centroids,
                 1,

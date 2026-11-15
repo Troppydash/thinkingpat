@@ -34,7 +34,8 @@ https://www.desmos.com/calculator/z9bo4weu63
 
 
 11_14
-- preflop: 196
-- flop: 196 600 = 120k
-- turn: 10 20 600 = 120k
-- river: 5 10 20 200 = 300k
+- preflop V5: 169
+- flop V5: 169 600 = 120k
+- turn V5: 10 20 600 = 120k
+- river V5: 5 10 20 200 = 300k
+- engine V5
