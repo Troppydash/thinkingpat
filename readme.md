@@ -25,14 +25,14 @@ A limit texas hold'em solver.
 # generate and visualize groups in ./data
 ./generate/equity.sh
 
-# cfr for version, output is in ./data/checkpoint/11_05
-./generate/solve.sh 11_05
+# cfr for version, output is in ./data/checkpoint/11_05 using 2 reference engine
+./generate/solve.sh 11_05 ./builds/2/thinkingpat:./builds/2/inference.bin
 
 # productionalize binary in ./builds/2/thinkingpat
 ./generate/build.sh 2
 
 # productionalize inference bin, writes checkpoint to ./builds/2/inference.bin
-./generate/export.sh ./data ./data/checkpoint/11_05/20000000.bin 2
+./generate/export.sh 2 ./data/checkpoint/11_05/20000000.bin
 
 # make sure to bump the version!
 echo '2' > ./generate/ver.txt

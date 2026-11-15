@@ -48,6 +48,7 @@ impl InferenceSolver {
 
     /// Writes mmap-able file to disk
     pub fn write_mmap(filename: &str, out: &str, groups: EngineGroups) {
+        println!("info writing mmap to {}", out);
         let mut writer =
             BufWriter::with_capacity(Self::BUFFER_SIZE, File::create_new(out).unwrap());
         let solver = Solver::load(filename, groups);

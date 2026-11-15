@@ -9,7 +9,7 @@ use rustyline::DefaultEditor;
 use crate::{
     arena::{
         simple::Arena,
-        ui::{ProgramArena, SolverProgram},
+        ui::{BinaryProgram, ProgramArena, SolverProgram},
     },
     bot::{
         bot::Bot,
@@ -73,10 +73,19 @@ fn visualize_groups(samples: usize, path: &str) {
     });
 }
 
-fn cfr_solve(filename: &str, path: &str, iters: usize) {
+fn cfr_solve(filename: &str, path: &str, reference: (&str, &str), iters: usize) {
+    let (reference_binary, reference_inference_bin) = reference;
+    let mut reference_program = BinaryProgram::new(reference_binary);
+    reference_program.load(path, reference_inference_bin);
+
     let groups = try_load(&LATEST, path);
     let mut solver = Solver::new(groups);
-    solver.solve(filename, iters);
+    solver.solve(filename, iters, |solver| {
+        let engines: Vec<Box<dyn SolverProgram>> =
+            vec![Box::new(solver), Box::new(&mut reference_program)];
+        let mut arena = ProgramArena::new(engines);
+        arena.play(10000);
+    });
 }
 
 fn test_random(filename: &str, path: &str, iters: usize) {
@@ -124,7 +133,18 @@ fn ui(args: Vec<String>) {
                 "solve" => {
                     let path = parts[1];
                     let filename = parts[2];
-                    cfr_solve(filename, path, usize::MAX);
+                    let [reference_binary, reference_inference_bin] = parts[3]
+                        .split(":")
+                        .collect::<Vec<&str>>()
+                        .try_into()
+                        .unwrap();
+
+                    cfr_solve(
+                        filename,
+                        path,
+                        (reference_binary, reference_inference_bin),
+                        usize::MAX,
+                    );
                 }
                 "export" => {
                     let path = parts[1];
@@ -226,14 +246,14 @@ fn ui(args: Vec<String>) {
                 let path = parts[0];
                 let iters: usize = parts[1].parse().unwrap();
 
-                let engines: Vec<SolverProgram> = parts[2..]
+                let engines: Vec<Box<dyn SolverProgram>> = parts[2..]
                     .iter()
                     .map(|&joined| {
                         let [binary, filename] =
                             joined.split(":").collect::<Vec<&str>>().try_into().unwrap();
-                        let mut program = SolverProgram::new(binary);
+                        let mut program = Box::new(BinaryProgram::new(binary));
                         program.load(path, filename);
-                        program
+                        program as Box<dyn SolverProgram>
                     })
                     .collect();
 

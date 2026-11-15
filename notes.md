@@ -24,7 +24,7 @@ https://www.desmos.com/calculator/z9bo4weu63
 - 0.3281935483870922 +- 0.06252646680024185 against equity
 
 
-11_05
+11_05 (v2)
 - 40, 200, 200, 100
 - last 2 groups only
 - 1.14b iters, around 7 hours
@@ -33,9 +33,10 @@ https://www.desmos.com/calculator/z9bo4weu63
 - 0.05345956873315552 +- 0.02294816761648628 against 11_04
 
 
-11_14
+11_15 (v3)
 - preflop V5: 169
 - flop V5: 169 600 = 120k
 - turn V5: 10 20 600 = 120k
 - river V5: 5 10 20 200 = 300k
 - engine V5
+- mem 16GB

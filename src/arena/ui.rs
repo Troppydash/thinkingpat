@@ -9,7 +9,13 @@ use crate::{
     game::board::{Action, Board, Outcome, Player},
 };
 
-pub struct SolverProgram {
+pub trait SolverProgram {
+    fn name(&self) -> String;
+    fn newgame(&mut self);
+    fn play(&mut self, board: &Board, history: &[Action]) -> Action;
+}
+
+pub struct BinaryProgram {
     name: String,
     child: Child,
     stdin: ChildStdin,
@@ -17,7 +23,7 @@ pub struct SolverProgram {
     loaded: bool,
 }
 
-impl SolverProgram {
+impl BinaryProgram {
     pub fn new(binary: &str) -> Self {
         let mut child = Command::new(binary)
             .stdin(Stdio::piped())
@@ -70,12 +76,28 @@ impl SolverProgram {
         self.send(&format!("play load {} {}", path, filename));
         self.loaded = true;
     }
+}
 
-    pub fn newgame(&mut self) {
+impl SolverProgram for &mut BinaryProgram {
+    fn name(&self) -> String {
+        (**self).name()
+    }
+
+    fn newgame(&mut self) {
+        (**self).newgame()
+    }
+
+    fn play(&mut self, board: &Board, history: &[Action]) -> Action {
+        (**self).play(board, history)
+    }
+}
+
+impl SolverProgram for BinaryProgram {
+    fn newgame(&mut self) {
         self.send("play newgame");
     }
 
-    pub fn play(&mut self, board: &Board, history: &[Action]) -> Action {
+    fn play(&mut self, board: &Board, history: &[Action]) -> Action {
         // format: play go side street hole_cards community_cards actions
         let cards = board.card_state();
         let stm = board.stm();
@@ -99,15 +121,21 @@ impl SolverProgram {
         let reply = self.wait_for("info bestmove");
         Action::from_str(&reply).unwrap()
     }
+
+    fn name(&self) -> String {
+        self.name.clone()
+    }
 }
 
-pub struct ProgramArena {
-    programs: Vec<SolverProgram>,
+type Programs<'a> = Vec<Box<dyn SolverProgram + 'a>>;
+
+pub struct ProgramArena<'a> {
+    programs: Programs<'a>,
     stats: PairwiseStats,
 }
 
-impl ProgramArena {
-    pub fn new(programs: Vec<SolverProgram>) -> Self {
+impl<'a> ProgramArena<'a> {
+    pub fn new(programs: Programs<'a>) -> Self {
         let stats = PairwiseStats::new(programs.len());
         Self { programs, stats }
     }
@@ -127,8 +155,8 @@ impl ProgramArena {
                 };
                 println!(
                     "info arena pair {} {} mean {:+.4} +- {} sb n {}",
-                    self.programs[i].name,
-                    self.programs[j].name,
+                    self.programs[i].name(),
+                    self.programs[j].name(),
                     self.stats.mean(i, j),
                     ci,
                     self.stats.count(i, j)
@@ -147,7 +175,7 @@ impl ProgramArena {
             println!(
                 "info arena rank {} program {} rating {:+.4} +- {:.4} sb",
                 rank + 1,
-                self.programs[i].name,
+                self.programs[i].name(),
                 ratings.s[i],
                 1.96 * ratings.se(i)
             );
@@ -158,8 +186,8 @@ impl ProgramArena {
             let (a, b) = (w[0], w[1]);
             println!(
                 "info arena gap {} {} diff {:+.4} +- {:.4} sb",
-                self.programs[a].name,
-                self.programs[b].name,
+                self.programs[a].name(),
+                self.programs[b].name(),
                 ratings.s[a] - ratings.s[b],
                 1.96 * ratings.diff_se(a, b)
             );
@@ -200,10 +228,6 @@ impl ProgramArena {
     }
 
     pub fn play(&mut self, iters: usize) {
-        for p in self.programs.iter() {
-            assert!(p.loaded);
-        }
-
         for iter in 0..iters {
             // round robin
             for i in 0..self.programs.len() {

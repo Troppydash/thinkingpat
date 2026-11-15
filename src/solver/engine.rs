@@ -6,10 +6,15 @@ use std::{
 };
 
 use fxhash::FxHashMap;
-use rand::{Rng, RngExt, SeedableRng};
+use rand::{
+    Rng, RngExt, SeedableRng,
+    distr::{Distribution, weighted::WeightedIndex},
+    rng,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    arena::ui::SolverProgram,
     game::board::{Action, Board, CardState, Outcome, Player, Street},
     solver::group::{EngineGroupCache, EngineGroups},
 };
@@ -487,7 +492,7 @@ impl Solver {
         (mean, 1.96 * (variance / iters as f64).sqrt())
     }
 
-    pub fn solve(&mut self, filename: &str, iters: usize) {
+    pub fn solve(&mut self, filename: &str, iters: usize, mut eval: impl FnMut(&mut Self)) {
         if iters == 0 {
             return;
         }
@@ -496,7 +501,7 @@ impl Solver {
         // aim for per 5 min
         const ITER_SAVE: usize = 20_000_000;
         // aim for per 5 min
-        const ITER_RESPONSE: usize = 20_000_000;
+        const ITER_RESPONSE: usize = 1_000_000;
 
         std::fs::create_dir_all(filename).unwrap();
         println!(
@@ -537,10 +542,14 @@ impl Solver {
             if self.iters % ITER_SAVE == 0 || self.iters == target {
                 self.save(&format!("{filename}/iter_{}.bin", self.iters));
             }
+
             if self.iters % ITER_RESPONSE == 0 {
-                let (mean, error) = self.response_strength(100000);
-                println!("info cfr response_strength {mean:.5} +- {error:.5} sb");
+                eval(self);
             }
+            // if self.iters % ITER_RESPONSE == 0 {
+            //     let (mean, error) = self.response_strength(100000);
+            //     println!("info cfr response_strength {mean:.5} +- {error:.5} sb");
+            // }
         }
     }
 
@@ -637,5 +646,22 @@ impl Solver {
             .get(board.stm(), board.street(), &board.card_state_full());
 
         self.average_strategy(&self.nodes[node].policy[group], board.get_actions().len())
+    }
+}
+
+impl SolverProgram for &mut Solver {
+    fn name(&self) -> String {
+        "train".to_string()
+    }
+
+    fn newgame(&mut self) {}
+
+    fn play(&mut self, board: &Board, history: &[Action]) -> Action {
+        let actions = board.get_actions();
+        let strategy = self.lookup(board, history);
+        let i = WeightedIndex::new(&strategy[..actions.len()])
+            .unwrap()
+            .sample(&mut rand::rng());
+        actions[i]
     }
 }

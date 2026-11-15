@@ -194,8 +194,8 @@ fn emeans(
     }
 
     // dedup
-    points.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    points.dedup();
+    // points.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    // points.dedup();
     let n = points.len();
     let k = num_centroids;
     assert!(n >= k);
@@ -207,7 +207,7 @@ fn emeans(
     let batch = batch.clamp(n.min(256), n);
     let alpha0 =
         (0.824 * kf.powf(-0.46) * (batch as f64).powf(0.90) * nf.powf(-0.45) * tf.powf(-0.11))
-            .min(1.5);
+            .min(1.0);
     let batches_per_epoch = n.div_ceil(batch);
     let total_steps = epochs * batches_per_epoch;
     println!(
@@ -834,7 +834,7 @@ impl Versioned<TurnGroupVersions> for TurnGroup {
             TurnGroupVersions::V3 => make_linear(samples, 30),
             TurnGroupVersions::V4 => make_linear(samples, 200),
             TurnGroupVersions::V5Turn => make_linear(1_000_000, 600),
-            TurnGroupVersions::V5River => make_linear(1_000_000, 200),
+            TurnGroupVersions::V5River => make_linear(1_000_000, 20),
             TurnGroupVersions::Elbow => {
                 let rng = &mut rand::rng();
                 let equity: texture::Turn = try_load(&texture::TextureTurnVersions::V1, path);
