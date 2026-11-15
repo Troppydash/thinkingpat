@@ -54,8 +54,10 @@ impl InferenceSolver {
         let solver = Solver::load(filename, groups);
 
         let nodes = solver.nodes.len();
-        let mut policy_start = nodes * size_of::<InferenceNode>();
         for node in solver.nodes.iter() {
+            let policy_start =
+                nodes * size_of::<InferenceNode>() + node.policy_offset * size_of::<Policy>();
+
             let inference_node = InferenceNode {
                 children: node
                     .children
@@ -66,15 +68,12 @@ impl InferenceSolver {
                     .unwrap(),
                 policy_start,
             };
-            policy_start += node.policy.len() * size_of::<Policy>();
 
             writer.write_all(as_bytes(&inference_node)).unwrap();
         }
 
-        for node in solver.nodes.iter() {
-            for policy in node.policy.iter() {
-                writer.write_all(as_bytes(&policy.strategy_sum)).unwrap();
-            }
+        for policy in solver.policies.iter() {
+            writer.write_all(as_bytes(&policy.strategy_sum)).unwrap();
         }
     }
 

@@ -1,4 +1,4 @@
-use core::panic;
+use core::{num, panic};
 use std::{
     fs::File,
     io::{self, BufReader, BufWriter, Read, Write},
@@ -84,33 +84,29 @@ fn sample_strategy(strategy: &Actions, actions: usize, rng: &mut impl Rng) -> us
 }
 
 /// Note that the history is encapsulated in the children *pointers
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Copy, Clone, Serialize, Deserialize)]
 pub struct BettingNode {
     // indices of action childs
     pub children: [Option<usize>; MAX_ACTIONS],
     // group indexed
-    pub policy: Vec<InfosetData>,
+    pub policy_offset: usize,
 }
 
 pub struct Solver {
     // TODO: this can be reordered for perf
-    pub nodes: Vec<BettingNode>,
+    pub(crate) nodes: Vec<BettingNode>,
+    pub(crate) policies: Vec<InfosetData>,
     groups: EngineGroups,
     iters: usize,
     nodes_touched: u64,
     discount_period: u32,
 }
 
-pub struct SolverMetadata {
-    pub nodes: usize,
-    pub iters: usize,
-    pub nodes_touched: u64,
-}
-
 impl Solver {
     pub fn new(groups: EngineGroups) -> Self {
         Self {
             nodes: vec![],
+            policies: vec![],
             groups,
             iters: 0,
             nodes_touched: 0,
@@ -141,7 +137,7 @@ impl Solver {
         output
     }
 
-    fn traverse(&mut self, board: &Board) -> Option<usize> {
+    fn traverse(&mut self, board: &Board, policy_len: &mut usize) -> Option<usize> {
         if board.outcome() != Outcome::Ongoing {
             return None;
         }
@@ -150,14 +146,15 @@ impl Solver {
         let node_id = self.nodes.len();
         self.nodes.push(BettingNode {
             children: [None; MAX_ACTIONS],
-            policy: vec![InfosetData::default(); groups],
+            policy_offset: *policy_len,
         });
+        *policy_len += groups;
 
         let actions = board.get_actions();
         for (i, action) in actions.iter().enumerate() {
             let mut new_board = board.clone();
             new_board.play(*action);
-            self.nodes[node_id].children[i] = self.traverse(&new_board);
+            self.nodes[node_id].children[i] = self.traverse(&new_board, policy_len);
         }
 
         Some(node_id)
@@ -165,8 +162,28 @@ impl Solver {
 
     fn make_betting_tree(&mut self) {
         self.nodes.clear();
-        self.nodes.reserve(self.estimate_tree());
-        self.traverse(&Board::new());
+        let mut policy_len = 0;
+        self.traverse(&Board::new(), &mut policy_len);
+
+        self.policies = Self::make_policies(policy_len);
+    }
+
+    fn make_policies(n: usize) -> Vec<InfosetData> {
+        let mut v = Vec::<InfosetData>::with_capacity(n);
+        #[cfg(target_os = "linux")]
+        unsafe {
+            const HUGE: usize = 2 * 1024 * 1024;
+            let start = v.as_mut_ptr() as usize;
+            let end = start + n * size_of::<InfosetData>();
+            let a = (start + HUGE - 1) & !(HUGE - 1);
+            let b = end & !(HUGE - 1);
+            if b > a {
+                let r = libc::madvise(a as *mut libc::c_void, b - a, libc::MADV_HUGEPAGE);
+                assert_eq!(r, 0, "{}", std::io::Error::last_os_error());
+            }
+        }
+        v.resize(n, InfosetData::default());
+        v
     }
 
     #[inline]
@@ -204,6 +221,17 @@ impl Solver {
         strategy
     }
 
+    #[inline]
+    fn policy(&self, node: usize, group: usize) -> &InfosetData {
+        &self.policies[self.nodes[node].policy_offset + group]
+    }
+
+    #[inline]
+    fn policy_mut(&mut self, node: usize, group: usize) -> &mut InfosetData {
+        &mut self.policies[self.nodes[node].policy_offset + group]
+    }
+
+    #[inline]
     fn prefetch(
         &self,
         child_node: Option<usize>,
@@ -212,12 +240,13 @@ impl Solver {
     ) {
         if let Some(child_node) = child_node {
             let child_group = group_cache.get(new_board.stm(), new_board.street());
+            let policy_offset = self.nodes[child_node].policy_offset + child_group;
             #[cfg(target_arch = "x86_64")]
             {
                 unsafe {
                     use std::arch::x86_64::{_MM_HINT_ET0, _mm_prefetch};
                     _mm_prefetch(
-                        self.nodes[child_node].policy.as_ptr().add(child_group) as *const i8,
+                        self.policies.as_ptr().add(policy_offset) as *const i8,
                         _MM_HINT_ET0,
                     );
                 }
@@ -228,7 +257,7 @@ impl Solver {
                 unsafe {
                     use core::arch::aarch64::{_PREFETCH_LOCALITY0, _PREFETCH_WRITE, _prefetch};
                     _prefetch::<_PREFETCH_WRITE, _PREFETCH_LOCALITY0>(
-                        self.nodes[child_node].policy.as_ptr().add(child_group) as *const i8,
+                        self.policies.as_ptr().add(policy_offset) as *const i8,
                     );
                 }
             }
@@ -254,8 +283,11 @@ impl Solver {
 
         let actions = board.get_actions();
         let group = group_cache.get(board.stm(), board.street());
-        self.nodes[node].policy[group].discount_to(self.discount_period);
-        let data = self.nodes[node].policy[group];
+
+        let discount_period = self.discount_period;
+        self.policy_mut(node, group).discount_to(discount_period);
+
+        let data = *self.policy(node, group);
         let strategy = self.regret_matching(&data, actions.len(), rng);
 
         let value: f64;
@@ -269,7 +301,7 @@ impl Solver {
             let child_node = self.nodes[node].children[sampled];
             value = self.mc_cfr(responder, &new_board, child_node, group_cache, rng);
 
-            let data = &mut self.nodes[node].policy[group];
+            let data = self.policy_mut(node, group);
             for i in 0..actions.len() {
                 data.strategy_sum[i] += strategy[i];
             }
@@ -293,7 +325,7 @@ impl Solver {
                 .sum();
 
             // regret sum update
-            let data = &mut self.nodes[node].policy[group];
+            let data = self.policy_mut(node, group);
             for i in 0..actions.len() {
                 data.regret_sum[i] += (counterfactual_value[i] - value) as f32;
             }
@@ -382,8 +414,7 @@ impl Solver {
         } else {
             let mut children: [Belief; MAX_ACTIONS] = [const { vec![] }; MAX_ACTIONS];
             for (group, states) in infosets {
-                let strategy =
-                    self.average_strategy(&self.nodes[node].policy[group], actions.len());
+                let strategy = self.average_strategy(&self.policy(node, group), actions.len());
                 for (board, weight) in states.iter() {
                     for (i, action) in actions.iter().enumerate() {
                         let child_weight = weight * strategy[i] as f64;
@@ -433,8 +464,7 @@ impl Solver {
             let sampled = if let Some(&best) = best {
                 best
             } else {
-                let strategy =
-                    self.average_strategy(&self.nodes[node_id].policy[group], actions.len());
+                let strategy = self.average_strategy(&self.policy(node_id, group), actions.len());
                 sample_strategy(&strategy, actions.len(), rng)
             };
 
@@ -501,7 +531,7 @@ impl Solver {
         // aim for per 5 min
         const ITER_SAVE: usize = 20_000_000;
         // aim for per 5 min
-        const ITER_RESPONSE: usize = 1_000_000;
+        const ITER_RESPONSE: usize = 5_000_000;
 
         std::fs::create_dir_all(filename).unwrap();
         println!(
@@ -560,71 +590,67 @@ impl Solver {
             Self::CHECKPOINT_BUFFER_SIZE,
             File::create(filename).unwrap(),
         );
-        Self::write_checkpoint(&self.nodes, self.iters, self.nodes_touched, writer).unwrap();
+        Self::write_checkpoint(
+            &self.nodes,
+            &self.policies,
+            self.iters,
+            self.nodes_touched,
+            writer,
+        )
+        .unwrap();
     }
 
     fn write_checkpoint(
         nodes: &[BettingNode],
+        policies: &[InfosetData],
         iters: usize,
         nodes_touched: u64,
         writer: impl Write,
     ) -> io::Result<()> {
         let mut encoder = zstd::stream::write::Encoder::new(writer, 7)?;
         encoder.write_all(&(nodes.len() as u64).to_le_bytes())?;
+        encoder.write_all(&(policies.len() as u64).to_le_bytes())?;
         encoder.write_all(&(iters as u64).to_le_bytes())?;
         encoder.write_all(&nodes_touched.to_le_bytes())?;
 
-        for data in nodes {
-            let raw = postcard::to_allocvec(data)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-            encoder.write_all(&(raw.len() as u64).to_le_bytes())?;
-            encoder.write_all(&raw)?;
-        }
+        encoder.write_all(unsafe {
+            std::slice::from_raw_parts(policies.as_ptr() as *const u8, size_of_val(policies))
+        })?;
 
         encoder.finish()?.flush()
     }
 
     pub fn load(filename: &str, groups: EngineGroups) -> Self {
-        let reader =
-            BufReader::with_capacity(Self::CHECKPOINT_BUFFER_SIZE, File::open(filename).unwrap());
+        let mut reader = zstd::stream::read::Decoder::new(BufReader::with_capacity(
+            Self::CHECKPOINT_BUFFER_SIZE,
+            File::open(filename).unwrap(),
+        ))
+        .unwrap();
+
         let mut solver = Self::new(groups);
-        (solver.nodes, solver.iters, solver.nodes_touched) = Self::read_checkpoint(reader);
+        solver.make_betting_tree();
+
+        let num_nodes = read_u64(&mut reader).unwrap() as usize;
+        assert!(solver.nodes.len() == num_nodes);
+
+        let num_policies = read_u64(&mut reader).unwrap() as usize;
+        assert!(solver.policies.len() == num_policies);
+
+        solver.iters = read_u64(&mut reader).unwrap() as usize;
+        solver.nodes_touched = read_u64(&mut reader).unwrap();
         solver.discount_period =
             u32::try_from(solver.nodes_touched / DISCOUNT_NODES_PER_PERIOD + 1).unwrap();
+
+        reader
+            .read_exact(unsafe {
+                std::slice::from_raw_parts_mut(
+                    solver.policies.as_mut_ptr() as *mut u8,
+                    size_of_val(&solver.policies[..]),
+                )
+            })
+            .unwrap();
+
         solver
-    }
-
-    pub fn stream_checkpoint(
-        reader: impl Read,
-        mut node_callback: impl FnMut(BettingNode),
-    ) -> SolverMetadata {
-        let mut reader = zstd::stream::read::Decoder::new(reader).unwrap();
-        let nodes = read_u64(&mut reader).unwrap() as usize;
-        let iters = read_u64(&mut reader).unwrap() as usize;
-        let nodes_touched = read_u64(&mut reader).unwrap();
-
-        let mut bytes = vec![];
-        for _ in 0..nodes {
-            let size = read_u64(&mut reader).unwrap() as usize;
-            bytes.resize(size, 0);
-            reader.read_exact(&mut bytes).unwrap();
-            node_callback(postcard::from_bytes(&bytes).unwrap());
-        }
-
-        SolverMetadata {
-            nodes,
-            iters,
-            nodes_touched,
-        }
-    }
-
-    fn read_checkpoint(reader: impl Read) -> (Vec<BettingNode>, usize, u64) {
-        let mut nodes = vec![];
-        let metadata = Self::stream_checkpoint(reader, |node| {
-            nodes.push(node);
-        });
-
-        (nodes, metadata.iters, metadata.nodes_touched)
     }
 
     pub fn lookup(&self, board: &Board, history: &[Action]) -> Actions {
@@ -645,7 +671,7 @@ impl Solver {
             .groups
             .get(board.stm(), board.street(), &board.card_state_full());
 
-        self.average_strategy(&self.nodes[node].policy[group], board.get_actions().len())
+        self.average_strategy(&self.policy(node, group), board.get_actions().len())
     }
 }
 
