@@ -631,10 +631,10 @@ impl Solver {
         solver.make_betting_tree();
 
         let num_nodes = read_u64(&mut reader).unwrap() as usize;
-        assert!(solver.nodes.len() == num_nodes);
+        assert_eq!(solver.nodes.len(), num_nodes);
 
         let num_policies = read_u64(&mut reader).unwrap() as usize;
-        assert!(solver.policies.len() == num_policies);
+        assert_eq!(solver.policies.len(), num_policies);
 
         solver.iters = read_u64(&mut reader).unwrap() as usize;
         solver.nodes_touched = read_u64(&mut reader).unwrap();
