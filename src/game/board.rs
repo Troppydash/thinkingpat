@@ -65,6 +65,45 @@ impl Street {
     pub const ALL: [Street; Self::COUNT] = [Self::Preflop, Self::Flop, Self::Turn, Self::River];
 }
 
+impl std::iter::Step for Street {
+    fn steps_between(start: &Self, end: &Self) -> (usize, Option<usize>) {
+        if start <= end {
+            let n = *end as usize - *start as usize;
+            (n, Some(n))
+        } else {
+            (0, None)
+        }
+    }
+
+    fn forward_checked(start: Self, count: usize) -> Option<Self> {
+        Self::ALL.get((start as usize).checked_add(count)?).copied()
+    }
+
+    fn backward_checked(start: Self, count: usize) -> Option<Self> {
+        Self::ALL.get((start as usize).checked_sub(count)?).copied()
+    }
+
+    fn forward_overflowing(start: Self, count: usize) -> (Self, bool) {
+        match Self::forward_checked(start, count) {
+            Some(s) => (s, false),
+            None => {
+                let i = (start as usize + count % Self::COUNT) % Self::COUNT;
+                (Self::ALL[i], true)
+            }
+        }
+    }
+
+    fn backward_overflowing(start: Self, count: usize) -> (Self, bool) {
+        match Self::backward_checked(start, count) {
+            Some(s) => (s, false),
+            None => {
+                let i = (start as usize + Self::COUNT - count % Self::COUNT) % Self::COUNT;
+                (Self::ALL[i], true)
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct ParseStreetError;
 impl FromStr for Street {
@@ -792,5 +831,27 @@ mod tests {
             );
             assert_eq!(board.card_state().community.len(), 5);
         }
+    }
+}
+
+#[cfg(test)]
+mod street_range_tests {
+    use super::Street;
+
+    #[test]
+    fn street_ranges_iterate() {
+        assert_eq!(
+            (Street::Preflop..=Street::River).collect::<Vec<_>>(),
+            Street::ALL.to_vec()
+        );
+        assert_eq!(
+            (Street::Flop..Street::River).collect::<Vec<_>>(),
+            vec![Street::Flop, Street::Turn]
+        );
+        assert_eq!(
+            (Street::Preflop..=Street::River).rev().next(),
+            Some(Street::River)
+        );
+        assert_eq!((Street::River..Street::Flop).count(), 0);
     }
 }

@@ -1,14 +1,16 @@
 use std::{
     fs::File,
-    io::{BufReader, BufWriter, Write},
+    io::{BufWriter, Write},
 };
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    game::board::{Action, Board, Street},
-    group::group::Group,
-    solver::engine::{Actions, EngineGroups, MAX_ACTIONS, Solver, as_bytes, read_u64},
+    game::board::{Action, Board},
+    solver::{
+        engine::{Actions, MAX_ACTIONS, Solver, as_bytes},
+        group::EngineGroups,
+    },
 };
 
 type Policy = [f32; MAX_ACTIONS];
@@ -22,8 +24,7 @@ struct InferenceNode {
 
 pub struct InferenceSolver {
     mmap: memmap2::Mmap,
-    card_history: usize,
-    street_groups: [Box<dyn Group>; Street::COUNT],
+    groups: EngineGroups,
 }
 
 impl InferenceSolver {
@@ -78,16 +79,7 @@ impl InferenceSolver {
 
     pub fn load(filename: &str, groups: EngineGroups) -> Self {
         let mmap = unsafe { memmap2::Mmap::map(&File::open(filename).unwrap()).unwrap() };
-        Self {
-            mmap,
-            street_groups: groups.groups,
-            card_history: groups.card_history,
-        }
-    }
-
-    fn group_streets(&self, street: Street) -> std::ops::Range<usize> {
-        let end = street as usize + 1;
-        end.saturating_sub(self.card_history)..end
+        Self { mmap, groups }
     }
 
     pub fn lookup(&self, board: &Board, history: &[Action]) -> Actions {
@@ -105,18 +97,9 @@ impl InferenceSolver {
             assert!(node != usize::MAX);
         }
 
-        let cards = board.card_state();
-        let mut group = 0;
-        for s in self.group_streets(board.street()) {
-            let street = Street::ALL[s];
-            let community = cards.community[..street.visible_community()]
-                .iter()
-                .copied()
-                .collect();
-
-            let g = &self.street_groups[s];
-            group = group * g.size() + g.map(cards.hands[board.stm() as usize], community)
-        }
+        let group = self
+            .groups
+            .get(board.stm(), board.street(), &board.card_state_full());
 
         let actions = board.get_actions().len();
         let strategies = self.get_strategy(self.get_node(node), group);

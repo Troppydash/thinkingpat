@@ -1,4 +1,5 @@
 #![cfg_attr(target_arch = "aarch64", feature(stdarch_aarch64_prefetch))]
+#![feature(step_trait)]
 
 use core::panic;
 use std::str::FromStr;
@@ -21,7 +22,8 @@ use crate::{
     },
     group::equity::to_pdf,
     solver::{
-        engine::{EngineGroups, EngineGroupsVersions, Solver},
+        engine::Solver,
+        group::{EngineGroups, EngineGroupsVersions},
         inference::InferenceSolver,
     },
     ver::try_load,
@@ -36,16 +38,21 @@ mod group;
 mod solver;
 mod ver;
 
-fn visualize_groups(samples: usize, path: &str) {
-    let groups =
-        try_load::<EngineGroupsVersions, EngineGroups>(&EngineGroupsVersions::V4, path).groups;
-    let rng = &mut rand::rng();
+const LATEST: EngineGroupsVersions = EngineGroupsVersions::V5;
 
-    for street in Street::ALL {
-        let group = &groups[street as usize];
+fn visualize_groups(samples: usize, path: &str) {
+    let rng = &mut rand::rng();
+    let engine_groups = try_load::<EngineGroupsVersions, EngineGroups>(&LATEST, path);
+
+    engine_groups.iter_groups(|street, substreet, group| {
+        println!(
+            "info street {} substreet {}",
+            street.to_string(),
+            substreet.to_string()
+        );
         let mut table = vec![vec![]; group.size()];
         for _ in 0..samples {
-            let (hand, community) = CardSet::sample2(rng, 2, street.visible_community());
+            let (hand, community) = CardSet::sample2(rng, 2, substreet.visible_community());
             let group = group.map(hand, community);
             table[group].push((hand, community));
         }
@@ -56,15 +63,15 @@ fn visualize_groups(samples: usize, path: &str) {
 
         for (i, entries) in table.iter().enumerate() {
             println!("info group {}", i);
-            println!("info {:?}", to_pdf(&group.repr(i)));
+            if let Some(repr) = group.repr(i) {
+                println!("info {:?}", to_pdf(&repr));
+            }
             for (hand, community) in entries {
                 println!("info {} | {}", hand.to_string(), community.to_string());
             }
         }
-    }
+    });
 }
-
-const LATEST: EngineGroupsVersions = EngineGroupsVersions::V4;
 
 fn cfr_solve(filename: &str, path: &str, iters: usize) {
     let groups = try_load(&LATEST, path);
@@ -85,20 +92,6 @@ fn test_equity(filename: &str, path: &str, iters: usize) {
     let solver = Solver::load(filename, groups);
     let cfr = Cfr::new(CfrSolver::Train(solver));
     let mut arena = Arena::new([Box::new(cfr), Box::new(bot::equity::Equity)]);
-    arena.play(iters);
-}
-
-fn test_versions(filename_a: &str, filename_b: &str, path: &str, iters: usize) {
-    let groups_a = try_load(&LATEST, path);
-
-    let solver_a = Solver::load(filename_a, groups_a);
-    let cfr_a = Cfr::new(CfrSolver::Train(solver_a));
-
-    let groups_b = try_load(&EngineGroupsVersions::V3, path);
-    let solver_b = Solver::load(filename_b, groups_b);
-    let cfr_b = Cfr::new(CfrSolver::Train(solver_b));
-
-    let mut arena = Arena::new([Box::new(cfr_a), Box::new(cfr_b)]);
     arena.play(iters);
 }
 
@@ -157,13 +150,6 @@ fn ui(args: Vec<String>) {
                     let iters: usize = parts[3].parse().unwrap();
 
                     test_equity(filename, path, iters);
-                }
-                "versions" => {
-                    let path = parts[1];
-                    let filename_a = parts[2];
-                    let filename_b = parts[3];
-                    let iters: usize = parts[4].parse().unwrap();
-                    test_versions(filename_a, filename_b, path, iters);
                 }
                 _ => {
                     panic!("");

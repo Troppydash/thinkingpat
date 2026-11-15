@@ -5,29 +5,19 @@ use std::{
     time::Instant,
 };
 
-use arrayvec::ArrayVec;
 use fxhash::FxHashMap;
 use rand::{Rng, RngExt, SeedableRng};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     game::board::{Action, Board, CardState, Outcome, Player, Street},
-    group::{
-        equity::{
-            FlopGroup, FlopGroupVersions, PreflopGroup, PreflopGroupVersions, RiverGroup,
-            RiverGroupVersions, TurnGroup, TurnGroupVersions,
-        },
-        group::Group,
-    },
-    ver::{Versioned, try_load},
-    versions,
+    solver::group::{EngineGroupCache, EngineGroups},
 };
 
 pub const MAX_ACTIONS: usize = 3;
 const DISCOUNT_NODES_PER_PERIOD: u64 = 20_000_000;
 pub type Actions = [f32; MAX_ACTIONS];
 type Belief = Vec<(Board, f64)>;
-type BoardGroups = [[usize; Street::COUNT]; Player::COUNT];
 type Response = FxHashMap<(usize, usize), usize>;
 
 pub fn as_bytes<T: Copy>(v: &T) -> &[u8] {
@@ -88,132 +78,6 @@ fn sample_strategy(strategy: &Actions, actions: usize, rng: &mut impl Rng) -> us
     return actions - 1;
 }
 
-pub struct EngineGroups {
-    pub groups: [Box<dyn Group>; Street::COUNT],
-    pub card_history: usize,
-}
-
-versions!(EngineGroupsVersions, V1, V2, V3, V4);
-
-impl Versioned<EngineGroupsVersions> for EngineGroups {
-    fn build(version: &EngineGroupsVersions, path: &str) -> Self {
-        match *version {
-            EngineGroupsVersions::V1 => Self {
-                card_history: Street::COUNT,
-                groups: Street::ALL.map(|street| -> Box<dyn Group> {
-                    match street {
-                        Street::Preflop => {
-                            Box::new(try_load::<PreflopGroupVersions, PreflopGroup>(
-                                &PreflopGroupVersions::V1,
-                                path,
-                            ))
-                        }
-                        Street::Flop => Box::new(try_load::<FlopGroupVersions, FlopGroup>(
-                            &FlopGroupVersions::V1,
-                            path,
-                        )),
-                        Street::Turn => Box::new(try_load::<TurnGroupVersions, TurnGroup>(
-                            &TurnGroupVersions::V1,
-                            path,
-                        )),
-                        Street::River => Box::new(try_load::<RiverGroupVersions, RiverGroup>(
-                            &RiverGroupVersions::V1,
-                            path,
-                        )),
-                    }
-                }),
-            },
-            EngineGroupsVersions::V2 => Self {
-                card_history: Street::COUNT,
-                groups: Street::ALL.map(|street| -> Box<dyn Group> {
-                    match street {
-                        Street::Preflop => {
-                            Box::new(try_load::<PreflopGroupVersions, PreflopGroup>(
-                                &PreflopGroupVersions::V2,
-                                path,
-                            ))
-                        }
-                        Street::Flop => Box::new(try_load::<FlopGroupVersions, FlopGroup>(
-                            &FlopGroupVersions::V2,
-                            path,
-                        )),
-                        Street::Turn => Box::new(try_load::<TurnGroupVersions, TurnGroup>(
-                            &TurnGroupVersions::V2,
-                            path,
-                        )),
-                        Street::River => Box::new(try_load::<RiverGroupVersions, RiverGroup>(
-                            &RiverGroupVersions::V2,
-                            path,
-                        )),
-                    }
-                }),
-            },
-            EngineGroupsVersions::V3 => Self {
-                card_history: Street::COUNT,
-                groups: Street::ALL.map(|street| -> Box<dyn Group> {
-                    match street {
-                        Street::Preflop => {
-                            Box::new(try_load::<PreflopGroupVersions, PreflopGroup>(
-                                &PreflopGroupVersions::V3,
-                                path,
-                            ))
-                        }
-                        Street::Flop => Box::new(try_load::<FlopGroupVersions, FlopGroup>(
-                            &FlopGroupVersions::V3,
-                            path,
-                        )),
-                        Street::Turn => Box::new(try_load::<TurnGroupVersions, TurnGroup>(
-                            &TurnGroupVersions::V3,
-                            path,
-                        )),
-                        Street::River => Box::new(try_load::<RiverGroupVersions, RiverGroup>(
-                            &RiverGroupVersions::V3,
-                            path,
-                        )),
-                    }
-                }),
-            },
-            EngineGroupsVersions::V4 => Self {
-                card_history: 2,
-                groups: Street::ALL.map(|street| -> Box<dyn Group> {
-                    match street {
-                        Street::Preflop => {
-                            Box::new(try_load::<PreflopGroupVersions, PreflopGroup>(
-                                &PreflopGroupVersions::V4,
-                                path,
-                            ))
-                        }
-                        Street::Flop => Box::new(try_load::<FlopGroupVersions, FlopGroup>(
-                            &FlopGroupVersions::V4,
-                            path,
-                        )),
-                        Street::Turn => Box::new(try_load::<TurnGroupVersions, TurnGroup>(
-                            &TurnGroupVersions::V4,
-                            path,
-                        )),
-                        Street::River => Box::new(try_load::<RiverGroupVersions, RiverGroup>(
-                            &RiverGroupVersions::V4,
-                            path,
-                        )),
-                    }
-                }),
-            },
-        }
-    }
-
-    fn to_bytes(&self) -> Vec<u8> {
-        unimplemented!()
-    }
-
-    fn from_bytes(_version: &EngineGroupsVersions, _path: &str, _bytes: &[u8]) -> Self {
-        unimplemented!()
-    }
-
-    fn should_cache(_version: &EngineGroupsVersions) -> bool {
-        false
-    }
-}
-
 /// Note that the history is encapsulated in the children *pointers
 #[derive(Clone, Serialize, Deserialize)]
 pub struct BettingNode {
@@ -226,8 +90,7 @@ pub struct BettingNode {
 pub struct Solver {
     // TODO: this can be reordered for perf
     pub nodes: Vec<BettingNode>,
-    street_groups: [Box<dyn Group>; Street::COUNT],
-    card_history: usize,
+    groups: EngineGroups,
     iters: usize,
     nodes_touched: u64,
     discount_period: u32,
@@ -243,8 +106,7 @@ impl Solver {
     pub fn new(groups: EngineGroups) -> Self {
         Self {
             nodes: vec![],
-            street_groups: groups.groups,
-            card_history: groups.card_history,
+            groups,
             iters: 0,
             nodes_touched: 0,
             discount_period: 1,
@@ -256,52 +118,18 @@ impl Solver {
     }
 
     fn estimate_memory(&self) -> usize {
-        self.group_streets(Street::River)
-            .map(|street| self.street_groups[street].size())
-            .product::<usize>()
-            * self.estimate_tree()
+        self.estimate_tree() * self.groups.size()
     }
 
-    fn group_streets(&self, street: Street) -> std::ops::Range<usize> {
-        let end = street as usize + 1;
-        end.saturating_sub(self.card_history)..end
-    }
-
-    fn make_board_group(&self, board: &Board) -> BoardGroups {
-        let mut groups = [[0; Street::COUNT]; Player::COUNT];
-        let cards = board.card_state_full();
-        for player in Player::ALL {
-            let mut street_groups = [0; Street::COUNT];
-            for street in Street::ALL {
-                let hand = cards.hands[player as usize];
-                let community = cards.community[..street.visible_community()]
-                    .iter()
-                    .copied()
-                    .collect();
-
-                street_groups[street as usize] =
-                    self.street_groups[street as usize].map(hand, community);
-
-                groups[player as usize][street as usize] =
-                    self.group_streets(street).fold(0, |group, s| {
-                        group * self.street_groups[s].size() + street_groups[s]
-                    });
-            }
-        }
-
-        groups
-    }
-
-    fn make_board_groups(&self, boards: &[Board]) -> FxHashMap<CardState, BoardGroups> {
-        let mut output: FxHashMap<CardState, BoardGroups> = FxHashMap::default();
+    fn make_group_caches(&self, boards: &[Board]) -> FxHashMap<CardState, EngineGroupCache> {
+        let mut output: FxHashMap<CardState, EngineGroupCache> = FxHashMap::default();
 
         for board in boards.iter() {
             if output.contains_key(&board.card_state_full()) {
                 continue;
             }
 
-            let groups = self.make_board_group(board);
-
+            let groups = self.groups.to_cache(board);
             output.insert(board.card_state_full(), groups);
         }
 
@@ -313,10 +141,7 @@ impl Solver {
             return None;
         }
 
-        let groups: usize = self
-            .group_streets(board.street())
-            .map(|street| self.street_groups[street].size())
-            .product();
+        let groups: usize = self.groups.street_size(board.street());
         let node_id = self.nodes.len();
         self.nodes.push(BettingNode {
             children: [None; MAX_ACTIONS],
@@ -374,9 +199,14 @@ impl Solver {
         strategy
     }
 
-    fn prefetch(&self, child_node: Option<usize>, new_board: &Board, board_group: &BoardGroups) {
+    fn prefetch(
+        &self,
+        child_node: Option<usize>,
+        new_board: &Board,
+        group_cache: &EngineGroupCache,
+    ) {
         if let Some(child_node) = child_node {
-            let child_group = board_group[new_board.stm() as usize][new_board.street() as usize];
+            let child_group = group_cache.get(new_board.stm(), new_board.street());
             #[cfg(target_arch = "x86_64")]
             {
                 unsafe {
@@ -400,88 +230,12 @@ impl Solver {
         }
     }
 
-    fn cfr(
-        &mut self,
-        reach_prob: &[f64; Player::COUNT],
-        board: &Board,
-        node: Option<usize>,
-        board_group: &BoardGroups,
-        rng: &mut impl Rng,
-    ) -> f64 {
-        // terminal
-        if let Outcome::Winnings(winnings) = board.outcome() {
-            return winnings[board.stm() as usize] as f64;
-        }
-
-        let node = node.unwrap();
-
-        // prune
-        if reach_prob.iter().all(|&p| p < f64::EPSILON) {
-            return 0.0;
-        }
-
-        let actions = board.get_actions();
-        let group = board_group[board.stm() as usize][board.street() as usize];
-        let data = self.nodes[node].policy[group];
-
-        let mut new_boards: ArrayVec<Board, MAX_ACTIONS> = ArrayVec::new();
-        for (i, action) in actions.iter().enumerate() {
-            let mut new_board = board.clone();
-            new_board.play(*action);
-
-            let child_node = self.nodes[node].children[i];
-            self.prefetch(child_node, &new_board, board_group);
-            new_boards.push(new_board);
-        }
-
-        let strategy = self.regret_matching(&data, actions.len(), rng);
-
-        let mut counterfactual_value = [0.0_f64; MAX_ACTIONS];
-        for (i, new_board) in new_boards.iter().enumerate() {
-            let child_node = self.nodes[node].children[i];
-
-            let mut reach_prob = reach_prob.clone();
-            reach_prob[board.stm() as usize] *= strategy[i] as f64;
-
-            counterfactual_value[i] = adjust_sign(
-                self.cfr(&reach_prob, new_board, child_node, board_group, rng),
-                board.stm(),
-                new_board.stm(),
-            );
-        }
-
-        let value: f64 = counterfactual_value
-            .iter()
-            .enumerate()
-            .map(|(i, v)| strategy[i] as f64 * v)
-            .sum();
-
-        // TODO: optimize this via cut/prune
-
-        // regret sum update
-        let data = &mut self.nodes[node].policy[group];
-        for i in 0..actions.len() {
-            let opp_reach_prob = reach_prob[!board.stm() as usize];
-
-            // CFR+
-            data.regret_sum[i] = (data.regret_sum[i]
-                + (opp_reach_prob * (counterfactual_value[i] - value)) as f32)
-                .max(0.0);
-
-            let t = self.iters as f64;
-            data.strategy_sum[i] +=
-                (t * reach_prob[board.stm() as usize] * strategy[i] as f64) as f32;
-        }
-
-        return value;
-    }
-
     fn mc_cfr(
         &mut self,
         responder: Player,
         board: &Board,
         node: Option<usize>,
-        board_group: &BoardGroups,
+        group_cache: &EngineGroupCache,
         rng: &mut impl Rng,
     ) -> f64 {
         self.nodes_touched += 1;
@@ -494,7 +248,7 @@ impl Solver {
         let node = node.unwrap();
 
         let actions = board.get_actions();
-        let group = board_group[board.stm() as usize][board.street() as usize];
+        let group = group_cache.get(board.stm(), board.street());
         self.nodes[node].policy[group].discount_to(self.discount_period);
         let data = self.nodes[node].policy[group];
         let strategy = self.regret_matching(&data, actions.len(), rng);
@@ -508,7 +262,7 @@ impl Solver {
             new_board.play(action);
 
             let child_node = self.nodes[node].children[sampled];
-            value = self.mc_cfr(responder, &new_board, child_node, board_group, rng);
+            value = self.mc_cfr(responder, &new_board, child_node, group_cache, rng);
 
             let data = &mut self.nodes[node].policy[group];
             for i in 0..actions.len() {
@@ -521,10 +275,10 @@ impl Solver {
                 new_board.play(*action);
 
                 let child_node = self.nodes[node].children[i];
-                self.prefetch(child_node, &new_board, board_group);
+                self.prefetch(child_node, &new_board, group_cache);
 
                 counterfactual_value[i] =
-                    self.mc_cfr(responder, &new_board, child_node, board_group, rng);
+                    self.mc_cfr(responder, &new_board, child_node, group_cache, rng);
             }
 
             value = counterfactual_value
@@ -548,7 +302,7 @@ impl Solver {
         responder: Player,
         belief: Belief,
         node: Option<usize>,
-        board_groups: &FxHashMap<CardState, BoardGroups>,
+        group_caches: &FxHashMap<CardState, EngineGroupCache>,
         response: &mut Response,
     ) -> f64 {
         let board = &belief[0].0;
@@ -578,8 +332,7 @@ impl Solver {
 
         let mut infosets: FxHashMap<usize, Belief> = FxHashMap::default();
         for (board, weight) in belief {
-            let group = board_groups[&board.card_state_full()][board.stm() as usize]
-                [board.street() as usize];
+            let group = group_caches[&board.card_state_full()].get(board.stm(), board.street());
 
             infosets.entry(group).or_default().push((board, weight));
         }
@@ -607,7 +360,7 @@ impl Solver {
                             responder,
                             children,
                             child_node,
-                            board_groups,
+                            group_caches,
                             response,
                         );
 
@@ -644,7 +397,7 @@ impl Solver {
                     continue;
                 }
                 let child_node = self.nodes[node].children[i];
-                total += self.build_response(responder, states, child_node, board_groups, response);
+                total += self.build_response(responder, states, child_node, group_caches, response);
             }
             total
         }
@@ -654,7 +407,7 @@ impl Solver {
         &self,
         responder: Player,
         mut board: Board,
-        board_groups: &BoardGroups,
+        group_cache: &EngineGroupCache,
         response: &Response,
         rng: &mut impl Rng,
     ) -> f64 {
@@ -666,7 +419,7 @@ impl Solver {
 
             let node_id = node.unwrap();
             let actions = board.get_actions();
-            let group = board_groups[board.stm() as usize][board.street() as usize];
+            let group = group_cache.get(board.stm(), board.street());
             let best = if board.stm() == responder {
                 response.get(&(node_id, group))
             } else {
@@ -687,14 +440,20 @@ impl Solver {
 
     fn response_strength(&self, iters: usize) -> (f64, f64) {
         let boards: Vec<_> = (0..iters).map(|_| Board::new()).collect();
-        let board_groups = self.make_board_groups(&boards);
+        let group_board_caches = self.make_group_caches(&boards);
         let responses = Player::ALL.map(|responder| {
             let mut response = Response::default();
             let belief = boards
                 .iter()
                 .map(|board| (board.clone(), 1.0 / iters as f64))
                 .collect();
-            self.build_response(responder, belief, Some(0), &board_groups, &mut response);
+            self.build_response(
+                responder,
+                belief,
+                Some(0),
+                &group_board_caches,
+                &mut response,
+            );
             response
         });
 
@@ -703,14 +462,14 @@ impl Solver {
         let mut m2 = 0.0;
         for iter in 0..iters {
             let board = Board::new();
-            let board_groups = self.make_board_group(&board);
+            let group_cache = self.groups.to_cache(&board);
             let value = Player::ALL
                 .into_iter()
                 .map(|responder| {
                     self.response_value(
                         responder,
                         board.clone(),
-                        &board_groups,
+                        &group_cache,
                         &responses[responder as usize],
                         &mut rng,
                     )
@@ -768,13 +527,10 @@ impl Solver {
                 );
             }
 
-            // let reach_prob = [1.0; Player::COUNT];
-            // self.cfr(&reach_prob, &board, Some(0), &board_groups, &mut rng);
-
             for player in Player::ALL {
                 let board = Board::new();
-                let board_groups = self.make_board_group(&board);
-                self.mc_cfr(player, &board, Some(0), &board_groups, &mut rng);
+                let group_cache = self.groups.to_cache(&board);
+                self.mc_cfr(player, &board, Some(0), &group_cache, &mut rng);
                 self.discount_period = (self.nodes_touched / DISCOUNT_NODES_PER_PERIOD + 1) as u32;
             }
 
@@ -876,18 +632,9 @@ impl Solver {
             node = self.nodes[node].children[index].unwrap();
         }
 
-        let cards = board.card_state();
-        let mut group = 0;
-        for s in self.group_streets(board.street()) {
-            let street = Street::ALL[s];
-            let community = cards.community[..street.visible_community()]
-                .iter()
-                .copied()
-                .collect();
-
-            let g = &self.street_groups[s];
-            group = group * g.size() + g.map(cards.hands[board.stm() as usize], community)
-        }
+        let group = self
+            .groups
+            .get(board.stm(), board.street(), &board.card_state_full());
 
         self.average_strategy(&self.nodes[node].policy[group], board.get_actions().len())
     }

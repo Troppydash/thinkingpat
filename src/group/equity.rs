@@ -199,8 +199,8 @@ impl Group for PreflopExactGroup {
         self.index.size()
     }
 
-    fn repr(&self, _i: usize) -> Vec<f32> {
-        unimplemented!("repr not implemented for exact groups")
+    fn repr(&self, _i: usize) -> Option<Vec<f32>> {
+        None
     }
 }
 
@@ -362,8 +362,8 @@ impl Group for PreflopGroup {
         self.centroids.len()
     }
 
-    fn repr(&self, i: usize) -> Vec<f32> {
-        self.centroids[i].clone()
+    fn repr(&self, i: usize) -> Option<Vec<f32>> {
+        Some(self.centroids[i].clone())
     }
 }
 
@@ -536,8 +536,8 @@ impl Group for FlopGroup {
         self.centroids.len()
     }
 
-    fn repr(&self, i: usize) -> Vec<f32> {
-        self.centroids[i].clone()
+    fn repr(&self, i: usize) -> Option<Vec<f32>> {
+        Some(self.centroids[i].clone())
     }
 }
 
@@ -602,6 +602,8 @@ impl Versioned<TurnGroupVersions> for TurnGroup {
             TurnGroupVersions::V2 => make_u(samples, 30),
             TurnGroupVersions::V3 => make_linear(samples, 30),
             TurnGroupVersions::V4 => make_linear(samples, 200),
+            TurnGroupVersions::V5Turn => make_linear(1_000_000, 600),
+            TurnGroupVersions::V5River => make_linear(1_000_000, 200),
             TurnGroupVersions::Elbow => {
                 let rng = &mut rand::rng();
                 let equity: texture::Turn = try_load(&texture::TextureTurnVersions::V1, path);
@@ -636,8 +638,6 @@ impl Versioned<TurnGroupVersions> for TurnGroup {
                     index,
                 }
             }
-            TurnGroupVersions::V5Turn => make_linear(1_000_000, 600),
-            TurnGroupVersions::V5River => make_linear(1_000_000, 200),
         }
     }
 
@@ -697,8 +697,8 @@ impl Group for TurnGroup {
         self.centroids.len()
     }
 
-    fn repr(&self, i: usize) -> Vec<f32> {
-        self.centroids[i].clone()
+    fn repr(&self, i: usize) -> Option<Vec<f32>> {
+        Some(self.centroids[i].clone())
     }
 }
 
@@ -844,7 +844,7 @@ impl Group for RiverGroup {
         self.centroids.len()
     }
 
-    fn repr(&self, i: usize) -> Vec<f32> {
-        self.centroids[i].clone()
+    fn repr(&self, i: usize) -> Option<Vec<f32>> {
+        Some(self.centroids[i].clone())
     }
 }
