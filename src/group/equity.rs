@@ -8,11 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     dist::{sample, texture},
     game::{board::Street, card::CardSet},
-    group::{
-        group::Group,
-        index::SuitIndex,
-        vectordb::{EquityVector, Linear, U, Vectordb},
-    },
+    group::{group::Group, index::SuitIndex, vectordb::Linear},
     ver::{Versioned, try_load},
     versions,
 };
@@ -38,125 +34,6 @@ pub fn to_pdf(cdf: &[f32]) -> Vec<f32> {
     delta
 }
 
-const KMEANS_ITERS: usize = 100;
-
-/// hand equity distribution k means sample indexing
-fn kmeans(
-    samples: usize,
-    num_centroids: usize,
-    bins: usize,
-    street: Street,
-    rng: &mut impl Rng,
-    get_equity: impl Fn(CardSet, CardSet) -> Vec<f32>,
-) -> Vec<EquityVector> {
-    // TODO: switch to e-means
-    println!(
-        "info kmeans street {} samples {} centroids {} bins {} estimated memory {}KB",
-        street.to_string(),
-        samples,
-        num_centroids,
-        bins,
-        bins * size_of::<f32>() * num_centroids / 1024
-    );
-
-    // sample points
-    let mut points: Vec<EquityVector> = vec![];
-    points.reserve_exact(samples);
-    for _i in 0..samples {
-        // if i % 2000 == 0 {
-        //     println!("info kmeans samples {}", i);
-        // }
-
-        let (hand, community) = CardSet::sample2(rng, 2, street.visible_community());
-        let equity = to_cdf(&get_equity(hand, community));
-        points.push(equity);
-    }
-
-    // dedup
-    points.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    points.dedup();
-    assert!(points.len() >= num_centroids);
-
-    let mut centroids: Vec<EquityVector> =
-        rand::seq::index::sample(rng, points.len(), num_centroids)
-            .into_iter()
-            .map(|i| points[i].clone())
-            .collect();
-
-    let mut db = U::new(bins);
-
-    // k means iteration
-    for iter in 0..KMEANS_ITERS {
-        if iter % 100 == 0 {
-            println!("info kmeans iter {}", iter);
-        }
-
-        db.reset();
-        db.reserve(num_centroids);
-        for (i, centroid) in centroids.iter().enumerate() {
-            db.store(i as u64, centroid);
-        }
-
-        if iter % 10 == 0 {
-            // within-cluster-sum-of-squares
-            let mut cost = 0.0;
-            for sample in points.iter() {
-                let (_centroid, distance) = db.query(&sample);
-                cost += distance.abs();
-            }
-
-            println!("info kmeans within_cluster_l1 {}", cost as f32);
-        }
-
-        // find closest centroid per point
-        let mut new_centroids: Vec<Vec<usize>> = vec![vec![]; num_centroids];
-        for (i, point) in points.iter().enumerate() {
-            let (centroid, _distance) = db.query(&point);
-            new_centroids[centroid as usize].push(i);
-        }
-
-        let mut changed = false;
-        for (centroid, close_points) in new_centroids.iter().enumerate() {
-            if close_points.is_empty() {
-                // this can be bad
-                println!("Hi");
-                continue;
-            }
-
-            let centroid = &mut centroids[centroid];
-
-            // use median to minimize L1
-            for k in 0..bins {
-                let mut values: Vec<f32> = close_points.iter().map(|&p| points[p][k]).collect();
-                let middle = values.len() / 2;
-                values.select_nth_unstable_by(middle, f32::total_cmp);
-
-                if (centroid[k] - values[middle]).abs() > 0.0001 {
-                    changed = true;
-                }
-
-                centroid[k] = values[middle];
-            }
-        }
-
-        if !changed {
-            println!("info kmeans early exit");
-            break;
-        }
-    }
-
-    // within-cluster-sum-of-squares
-    let mut cost = 0.0;
-    for sample in points.iter() {
-        let (_centroid, distance) = db.query(&sample);
-        cost += distance.abs();
-    }
-
-    println!("info kmeans final within_cluster_l1 {}", cost as f32);
-
-    centroids
-}
-
 const EMEANS_EPOCHS: usize = 30;
 const EMEANS_EPS: f32 = 1e-4;
 
@@ -167,29 +44,28 @@ const EMEANS_EPS: f32 = 1e-4;
 /// wi = 1 / max(|xi - c|, eps), S <- (1-a) S + a sum(wi xi), N <- (1-a) N + a sum(wi).
 ///
 /// Note that weiszfeld's fixed point is the median: c = sum(wi xi) / sum(wi)
-fn emeans(
+fn emeans<const BINS: usize>(
     samples: usize,
     num_centroids: usize,
-    bins: usize,
     street: Street,
     rng: &mut impl Rng,
-    get_equity: impl Fn(CardSet, CardSet) -> Vec<f32>,
-) -> Vec<EquityVector> {
+    get_equity: impl Fn(CardSet, CardSet) -> [f32; BINS],
+) -> Vec<[f32; BINS]> {
     println!(
         "info emeans street {} samples {} centroids {} bins {} estimated memory {}KB",
         street.to_string(),
         samples,
         num_centroids,
-        bins,
-        3 * bins * size_of::<f32>() * num_centroids / 1024
+        BINS,
+        3 * BINS * size_of::<f32>() * num_centroids / 1024
     );
 
     // sample points
-    let mut points: Vec<EquityVector> = vec![];
+    let mut points: Vec<[f32; BINS]> = vec![];
     points.reserve_exact(samples);
     for _i in 0..samples {
         let (hand, community) = CardSet::sample2(rng, 2, street.visible_community());
-        let equity = to_cdf(&get_equity(hand, community));
+        let equity = to_cdf(&get_equity(hand, community)).try_into().unwrap();
         points.push(equity);
     }
 
@@ -215,22 +91,22 @@ fn emeans(
         n, batch, alpha0, epochs, total_steps
     );
 
-    let mut centroids: Vec<EquityVector> = rand::seq::index::sample(rng, n, k)
+    let mut centroids: Vec<[f32; BINS]> = rand::seq::index::sample(rng, n, k)
         .into_iter()
         .map(|i| points[i].clone())
         .collect();
 
     // ema state, (S, N)
-    let mut sums: Vec<EquityVector> = vec![vec![0.0; bins]; k];
-    let mut weights: Vec<EquityVector> = vec![vec![0.0; bins]; k];
+    let mut sums: Vec<[f32; BINS]> = vec![[0.0; BINS]; k];
+    let mut weights: Vec<[f32; BINS]> = vec![[0.0; BINS]; k];
 
     // per-batch accumulators
-    let mut batch_sums: Vec<EquityVector> = vec![vec![0.0; bins]; k];
-    let mut batch_weights: Vec<EquityVector> = vec![vec![0.0; bins]; k];
+    let mut batch_sums: Vec<[f32; BINS]> = vec![[0.0; BINS]; k];
+    let mut batch_weights: Vec<[f32; BINS]> = vec![[0.0; BINS]; k];
     let mut batch_touched: Vec<bool> = vec![false; k];
 
     let mut order: Vec<usize> = (0..n).collect();
-    let mut db = Linear::new();
+    let mut db: Linear<BINS> = Linear::new();
     let mut step = 0;
 
     for epoch in 0..epochs {
@@ -273,7 +149,7 @@ fn emeans(
 
                 let centroid = &centroids[c];
                 let (bs, bw) = (&mut batch_sums[c], &mut batch_weights[c]);
-                for d in 0..bins {
+                for d in 0..BINS {
                     let w = 1.0 / (point[d] - centroid[d]).abs().max(EMEANS_EPS);
                     bs[d] += w * point[d];
                     bw[d] += w;
@@ -288,7 +164,7 @@ fn emeans(
                 }
 
                 let (s, w, c) = (&mut sums[j], &mut weights[j], &mut centroids[j]);
-                for d in 0..bins {
+                for d in 0..BINS {
                     s[d] = (1.0 - alpha) * s[d] + alpha * batch_sums[j][d];
                     w[d] = (1.0 - alpha) * w[d] + alpha * batch_weights[j][d];
                     if w[d] > 0.0 {
@@ -314,7 +190,7 @@ fn emeans(
             let parent = parents.sample(rng);
 
             let mut child = centroids[parent].clone();
-            for d in 0..bins {
+            for d in 0..BINS {
                 child[d] += rng.random_range(-1e-3..1e-3);
             }
 
@@ -354,7 +230,7 @@ fn emeans(
 
         // this is just to prevent allocating
         let mut values: Vec<f32> = Vec::with_capacity(close_points.len());
-        for d in 0..bins {
+        for d in 0..BINS {
             values.clear();
             values.extend(close_points.iter().map(|&p| points[p][d]));
 
@@ -384,31 +260,6 @@ fn emeans(
     centroids
 }
 
-fn make_db(centroids: &Vec<EquityVector>, bins: usize) -> Box<U> {
-    let mut db = Box::new(U::new(bins));
-    db.reserve(centroids.len());
-    for (i, centroid) in centroids.iter().enumerate() {
-        db.store(i as u64, centroid);
-    }
-
-    db
-}
-
-fn make_linear_db(centroids: &Vec<EquityVector>) -> Box<Linear> {
-    let mut db = Box::new(Linear::new());
-    db.reserve(centroids.len());
-    for (i, centroid) in centroids.iter().enumerate() {
-        db.store(i as u64, centroid);
-    }
-
-    db
-}
-
-#[derive(Serialize, Deserialize)]
-struct EquityData {
-    centroids: Vec<EquityVector>,
-}
-
 pub struct PreflopExactGroup {
     index: SuitIndex,
 }
@@ -435,103 +286,78 @@ impl Group for PreflopExactGroup {
     }
 }
 
+pub struct UnitGroup;
+
+impl Group for UnitGroup {
+    fn map(&self, _hand: CardSet, _community: CardSet) -> usize {
+        0
+    }
+
+    fn size(&self) -> usize {
+        1
+    }
+
+    fn repr(&self, _i: usize) -> Option<Vec<f32>> {
+        None
+    }
+}
+
 pub struct PreflopGroup {
-    db: Box<dyn Vectordb>,
-    centroids: Vec<EquityVector>,
+    cards_to_groups: Vec<u16>,
     equity: sample::Preflop,
     index: SuitIndex,
 }
 
-versions!(PreflopGroupVersions, V1, V2, V3, V4, Elbow, V5Turn, V5River);
+versions!(
+    PreflopGroupVersions,
+    V1,
+    V2,
+    V3,
+    V4,
+    Elbow,
+    V5Turn,
+    V5River,
+    V6Flop
+);
 
 impl Versioned<PreflopGroupVersions> for PreflopGroup {
     fn build(version: &PreflopGroupVersions, path: &str) -> Self {
-        let make_u = |samples, num_centroids| {
-            let rng = &mut rand::rng();
-            let index = SuitIndex::new(2, 0);
-            let equity: sample::Preflop = try_load(&sample::SamplePreflopVersions::V1, path);
-
-            let centroids = emeans(
-                samples,
-                num_centroids,
-                sample::BINS,
-                Street::Preflop,
-                rng,
-                |hand, _community| equity.equity(hand, &index).to_vec(),
-            );
-
-            Self {
-                db: make_db(&centroids, sample::BINS),
-                centroids,
-                equity,
-                index,
-            }
-        };
-
-        let make_linear = |samples, num_centroids| {
-            let rng = &mut rand::rng();
-            let index = SuitIndex::new(2, 0);
-            let equity: sample::Preflop = try_load(&sample::SamplePreflopVersions::V1, path);
-
-            let centroids = emeans(
-                samples,
-                num_centroids,
-                sample::BINS,
-                Street::Preflop,
-                rng,
-                |hand, _community| equity.equity(hand, &index).to_vec(),
-            );
-
-            Self {
-                db: make_linear_db(&centroids),
-                centroids,
-                equity,
-                index,
-            }
-        };
-
         let samples = 10000;
         match version {
-            PreflopGroupVersions::V1 => make_u(samples, 10),
-            PreflopGroupVersions::V2 => make_u(samples, 20),
-            PreflopGroupVersions::V3 => make_linear(samples, 20),
-            PreflopGroupVersions::V4 => make_linear(samples, 40),
-            PreflopGroupVersions::Elbow => {
-                let rng = &mut rand::rng();
+            PreflopGroupVersions::V1
+            | PreflopGroupVersions::V2
+            | PreflopGroupVersions::V3
+            | PreflopGroupVersions::V4
+            | PreflopGroupVersions::V5Turn
+            | PreflopGroupVersions::V5River
+            | PreflopGroupVersions::Elbow => unimplemented!(),
+            PreflopGroupVersions::V6Flop => {
+                let groups = 50;
+
+                let equity = try_load(&sample::SamplePreflopVersions::V2, path);
                 let index = SuitIndex::new(2, 0);
-                let equity: sample::Preflop = try_load(&sample::SamplePreflopVersions::V1, path);
+                const BINS: usize = sample::BINS;
 
-                for groups in [1, 2, 4, 8, 16, 32, 64, 128] {
-                    println!("info preflop elbow {}", groups);
-                    _ = kmeans(
-                        10000,
-                        groups,
-                        sample::BINS,
-                        Street::Preflop,
-                        rng,
-                        |hand, _community| equity.equity(hand, &index).to_vec(),
-                    );
-                }
-
-                let groups = 1;
-                let centroids = kmeans(
-                    10000,
+                let centroids = emeans(
+                    1_000_000,
                     groups,
-                    sample::BINS,
                     Street::Preflop,
-                    rng,
-                    |hand, _community| equity.equity(hand, &index).to_vec(),
+                    &mut rand::rng(),
+                    |hand, _community| equity.equity(hand, &index),
                 );
 
-                Self {
-                    db: make_db(&centroids, sample::BINS),
-                    centroids,
-                    equity,
-                    index,
+                let db: Linear<BINS> = Linear::new();
+                db.reset();
+                db.reserve(centroids.len());
+                for (i, centroid) in centroids.iter().enumerate() {
+                    db.store(i as u64, centroid);
                 }
+
+                let mut cards_to_groups = vec![0; index.size()];
+                // TODO: loop through all 
+
+                Self {}
             }
-            PreflopGroupVersions::V5Turn => make_linear(samples, 10),
-            PreflopGroupVersions::V5River => make_linear(samples, 5),
         }
     }
 

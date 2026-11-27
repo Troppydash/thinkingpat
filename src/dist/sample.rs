@@ -105,7 +105,7 @@ pub fn simulate_equity(
     equity_bins
 }
 
-pub const BINS: usize = 10;
+pub const BINS: usize = 16;
 
 #[derive(Serialize, Deserialize)]
 pub struct Preflop {
@@ -114,11 +114,11 @@ pub struct Preflop {
 }
 
 // V1: 10 bins, 100 hole, 100 community
-versions!(SamplePreflopVersions, V1);
+versions!(SamplePreflopVersions, V1, V2);
 
 impl Versioned<SamplePreflopVersions> for Preflop {
     fn build(version: &SamplePreflopVersions, path: &str) -> Self {
-        assert!(*version == SamplePreflopVersions::V1);
+        assert!(*version == SamplePreflopVersions::V2);
 
         let hand_index = SuitIndex::new(2, 0);
 

@@ -42,3 +42,10 @@ https://www.desmos.com/calculator/z9bo4weu63
 - mem 16GB
 - info arena gap ./builds/2/thinkingpat ./builds/3/thinkingpat diff +0.0271 +- 0.0153 sb (worse)
 
+11_16 (v4)
+- preflop V5: 169
+- flop V6: 50 2000 = 100k
+- turn V6: 1 40 3000 = 120k
+- river V6: 1 10 40 500 = 200k
+- engine V6
+- mem 16GB
