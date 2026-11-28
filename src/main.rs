@@ -38,7 +38,7 @@ mod group;
 mod solver;
 mod ver;
 
-const LATEST: EngineGroupsVersions = EngineGroupsVersions::V5;
+const LATEST: EngineGroupsVersions = EngineGroupsVersions::V6;
 
 fn visualize_groups(samples: usize, path: &str) {
     let rng = &mut rand::rng();

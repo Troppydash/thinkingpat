@@ -4,16 +4,11 @@ use crate::{
     game::{
         board::{Board, CardState, Player, Street},
         card::CardSet,
-    },
-    group::{
+    }, group::{
         equity::{
-            FlopGroup, FlopGroupVersions, PreflopExactGroup, PreflopGroup, PreflopGroupVersions,
-            RiverGroup, RiverGroupVersions, TurnGroup, TurnGroupVersions,
-        },
-        group::Group,
-    },
-    ver::{Versioned, try_load},
-    versions,
+            FlopGroup, FlopGroupVersions, PreflopExactGroup, PreflopGroup, PreflopGroupVersions, RiverGroup, RiverGroupVersions, TurnGroup, TurnGroupVersions, UnitGroup,
+        }, group::Group,
+    }, ver::{Versioned, try_load}, versions,
 };
 
 pub struct EngineGroupCache {
@@ -39,16 +34,12 @@ fn mixed_radix(sizes: &[usize], values: &[usize]) -> usize {
         .fold(0, |acc, (&s, &v)| acc * s + v)
 }
 
-versions!(EngineGroupsVersions, V1, V2, V3, V4, V5);
+versions!(EngineGroupsVersions, V6);
 
 impl Versioned<EngineGroupsVersions> for EngineGroups {
     fn build(version: &EngineGroupsVersions, path: &str) -> Self {
         match *version {
-            EngineGroupsVersions::V1
-            | EngineGroupsVersions::V2
-            | EngineGroupsVersions::V3
-            | EngineGroupsVersions::V4 => unimplemented!(),
-            EngineGroupsVersions::V5 => Self {
+            EngineGroupsVersions::V6 => Self {
                 groups: Street::ALL.map(|street| -> Vec<Box<dyn Group>> {
                     match street {
                         Street::Preflop => {
@@ -56,45 +47,42 @@ impl Versioned<EngineGroupsVersions> for EngineGroups {
                         }
                         Street::Flop => {
                             vec![
-                                Box::new(PreflopExactGroup::new()),
+                                Box::new(try_load::<PreflopGroupVersions, PreflopGroup>(
+                                    &PreflopGroupVersions::V6Flop,
+                                    path,
+                                )),
                                 Box::new(try_load::<FlopGroupVersions, FlopGroup>(
-                                    &FlopGroupVersions::V5Flop,
+                                    &FlopGroupVersions::V6Flop,
                                     path,
                                 )),
                             ]
                         }
                         Street::Turn => {
                             vec![
-                                Box::new(try_load::<PreflopGroupVersions, PreflopGroup>(
-                                    &PreflopGroupVersions::V5Turn,
-                                    path,
-                                )),
+                                Box::new(UnitGroup),
                                 Box::new(try_load::<FlopGroupVersions, FlopGroup>(
-                                    &FlopGroupVersions::V5Turn,
+                                    &FlopGroupVersions::V6Turn,
                                     path,
                                 )),
                                 Box::new(try_load::<TurnGroupVersions, TurnGroup>(
-                                    &TurnGroupVersions::V5Turn,
+                                    &TurnGroupVersions::V6Turn,
                                     path,
                                 )),
                             ]
                         }
                         Street::River => {
                             vec![
-                                Box::new(try_load::<PreflopGroupVersions, PreflopGroup>(
-                                    &PreflopGroupVersions::V5River,
-                                    path,
-                                )),
+                                Box::new(UnitGroup),
                                 Box::new(try_load::<FlopGroupVersions, FlopGroup>(
-                                    &FlopGroupVersions::V5River,
+                                    &FlopGroupVersions::V6River,
                                     path,
                                 )),
                                 Box::new(try_load::<TurnGroupVersions, TurnGroup>(
-                                    &TurnGroupVersions::V5River,
+                                    &TurnGroupVersions::V6River,
                                     path,
                                 )),
                                 Box::new(try_load::<RiverGroupVersions, RiverGroup>(
-                                    &RiverGroupVersions::V5River,
+                                    &RiverGroupVersions::V6River,
                                     path,
                                 )),
                             ]

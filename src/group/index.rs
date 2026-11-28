@@ -236,6 +236,73 @@ impl SuitIndex {
         }
         (hand, community)
     }
+
+    /// Note that this is in order of 0..self.size()
+    pub fn iter(&self) -> SuitIndexIter<'_> {
+        SuitIndexIter {
+            index: self,
+            front: 0,
+            back: self.size,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SuitIndexIter<'a> {
+    index: &'a SuitIndex,
+    front: usize,
+    back: usize,
+}
+
+impl Iterator for SuitIndexIter<'_> {
+    type Item = (CardSet, CardSet);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.front >= self.back {
+            return None;
+        }
+        let item = self.index.unmap(self.front);
+        self.front += 1;
+        Some(item)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.back - self.front;
+        (len, Some(len))
+    }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        self.front = self.front.saturating_add(n).min(self.back);
+        self.next()
+    }
+}
+
+impl DoubleEndedIterator for SuitIndexIter<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        if self.front >= self.back {
+            return None;
+        }
+        self.back -= 1;
+        Some(self.index.unmap(self.back))
+    }
+
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        self.back = self.back.saturating_sub(n).max(self.front);
+        self.next_back()
+    }
+}
+
+impl ExactSizeIterator for SuitIndexIter<'_> {}
+
+impl std::iter::FusedIterator for SuitIndexIter<'_> {}
+
+impl<'a> IntoIterator for &'a SuitIndex {
+    type Item = (CardSet, CardSet);
+    type IntoIter = SuitIndexIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
 }
 
 impl Group for SuitIndex {
@@ -312,7 +379,7 @@ mod tests {
             assert_eq!(counts, index.size());
         }
 
-        let expected = [(0, 169), (3, 1286792), (4, 13960050), (5, 123156254)];
+        let expected = [(0, 169), (3, 1286792), (4, 13960050), (5, 123_156_254)];
         for (cards, counts) in expected {
             let index = SuitIndex::new(2, cards);
             assert_eq!(counts, index.size());

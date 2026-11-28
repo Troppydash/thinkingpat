@@ -136,7 +136,7 @@ impl River {
     }
 }
 
-pub const BINS: usize = 8;
+pub const BINS: usize = 16;
 fn equity_bin(equity: u16) -> usize {
     (equity as usize * BINS / EQUITY_DENOMINATOR).min(BINS - 1)
 }

@@ -3,12 +3,16 @@ use rand::{
     distr::{Distribution, weighted::WeightedIndex},
     seq::SliceRandom,
 };
-use serde::{Deserialize, Serialize};
+use std::assert_matches;
 
 use crate::{
     dist::{sample, texture},
     game::{board::Street, card::CardSet},
-    group::{group::Group, index::SuitIndex, vectordb::Linear},
+    group::{
+        group::Group,
+        index::SuitIndex,
+        vectordb::{Bsearch, Linear},
+    },
     ver::{Versioned, try_load},
     versions,
 };
@@ -308,600 +312,354 @@ pub struct PreflopGroup {
     index: SuitIndex,
 }
 
-versions!(
-    PreflopGroupVersions,
-    V1,
-    V2,
-    V3,
-    V4,
-    Elbow,
-    V5Turn,
-    V5River,
-    V6Flop
-);
+versions!(PreflopGroupVersions, V6Flop);
 
 impl Versioned<PreflopGroupVersions> for PreflopGroup {
     fn build(version: &PreflopGroupVersions, path: &str) -> Self {
+        assert_matches!(version, PreflopGroupVersions::V6Flop);
+
         let samples = 10000;
-        match version {
-            PreflopGroupVersions::V1
-            | PreflopGroupVersions::V2
-            | PreflopGroupVersions::V3
-            | PreflopGroupVersions::V4
-            | PreflopGroupVersions::V5Turn
-            | PreflopGroupVersions::V5River
-            | PreflopGroupVersions::Elbow => unimplemented!(),
-            PreflopGroupVersions::V6Flop => {
-                let groups = 50;
+        let groups = 50;
 
-                let equity = try_load(&sample::SamplePreflopVersions::V2, path);
-                let index = SuitIndex::new(2, 0);
-                const BINS: usize = sample::BINS;
+        let equity: sample::Preflop = try_load(&sample::SamplePreflopVersions::V2, path);
+        let index = SuitIndex::new(2, 0);
+        const BINS: usize = sample::BINS;
 
-                let centroids = emeans(
-                    1_000_000,
-                    groups,
-                    Street::Preflop,
-                    &mut rand::rng(),
-                    |hand, _community| equity.equity(hand, &index),
-                );
+        let centroids = emeans(
+            samples,
+            groups,
+            Street::Preflop,
+            &mut rand::rng(),
+            |hand, _community| equity.equity(hand, &index),
+        );
 
-                let db: Linear<BINS> = Linear::new();
-                db.reset();
-                db.reserve(centroids.len());
-                for (i, centroid) in centroids.iter().enumerate() {
-                    db.store(i as u64, centroid);
-                }
+        let mut db = Linear::new();
+        db.reset();
+        db.reserve(centroids.len());
+        for (i, centroid) in centroids.iter().enumerate() {
+            db.store(i as u64, centroid);
+        }
 
-                let mut cards_to_groups = vec![0; index.size()];
-                // TODO: loop through all 
+        let mut cards_to_groups = vec![0; index.size()];
+        for (i, (hand, _community)) in index.iter().enumerate() {
+            let (group, _distance) = db.query(&to_cdf(&equity.equity(hand, &index)));
+            cards_to_groups[i] = group as u16;
+        }
 
-                Self {}
-            }
+        Self {
+            cards_to_groups,
+            equity,
+            index,
         }
     }
 
     fn to_bytes(&self) -> Vec<u8> {
-        let data = EquityData {
-            centroids: self.centroids.clone(),
-        };
-        postcard::to_allocvec(&data).unwrap()
+        postcard::to_allocvec(&self.cards_to_groups).unwrap()
     }
 
     fn from_bytes(version: &PreflopGroupVersions, path: &str, bytes: &[u8]) -> Self {
-        let data: EquityData = postcard::from_bytes(bytes).unwrap();
-        let equity: sample::Preflop = try_load(&sample::SamplePreflopVersions::V1, path);
-        let index = SuitIndex::new(2, 0);
+        assert_matches!(version, PreflopGroupVersions::V6Flop);
 
-        match *version {
-            PreflopGroupVersions::V1 | PreflopGroupVersions::V2 => Self {
-                db: make_db(&data.centroids, sample::BINS),
-                centroids: data.centroids,
-                equity,
-                index,
-            },
-            PreflopGroupVersions::V3
-            | PreflopGroupVersions::V4
-            | PreflopGroupVersions::V5Turn
-            | PreflopGroupVersions::V5River => Self {
-                db: make_linear_db(&data.centroids),
-                centroids: data.centroids,
-                equity,
-                index,
-            },
-            PreflopGroupVersions::Elbow => {
-                unimplemented!()
-            }
+        let cards_to_groups: Vec<u16> = postcard::from_bytes(bytes).unwrap();
+        let equity: sample::Preflop = try_load(&sample::SamplePreflopVersions::V2, path);
+        let index = SuitIndex::new(2, 0);
+        Self {
+            cards_to_groups,
+            equity,
+            index,
         }
     }
 
     fn should_cache(version: &PreflopGroupVersions) -> bool {
         match *version {
-            PreflopGroupVersions::V1
-            | PreflopGroupVersions::V2
-            | PreflopGroupVersions::V3
-            | PreflopGroupVersions::V4
-            | PreflopGroupVersions::V5Turn
-            | PreflopGroupVersions::V5River => true,
-            PreflopGroupVersions::Elbow => false,
+            PreflopGroupVersions::V6Flop => true,
         }
     }
 }
 
 impl Group for PreflopGroup {
-    fn map(&self, hand: CardSet, _community: CardSet) -> usize {
-        let equity = to_cdf(&self.equity.equity(hand, &self.index));
-        let (i, _distance) = self.db.query(&equity);
-        i as usize
+    fn map(&self, hand: CardSet, community: CardSet) -> usize {
+        self.cards_to_groups[self.index.map(hand, community)] as usize
     }
 
     fn size(&self) -> usize {
-        self.centroids.len()
+        self.cards_to_groups.len()
     }
 
-    fn repr(&self, i: usize) -> Option<Vec<f32>> {
-        Some(self.centroids[i].clone())
+    fn repr(&self, _i: usize) -> Option<Vec<f32>> {
+        None
     }
 }
 
 pub struct FlopGroup {
-    db: Box<dyn Vectordb>,
-    centroids: Vec<EquityVector>,
+    cards_to_groups: Vec<u16>,
     equity: texture::Flop,
     index: SuitIndex,
 }
 
-versions!(
-    FlopGroupVersions,
-    V1,
-    V2,
-    V3,
-    V4,
-    Elbow,
-    V5Flop,
-    V5Turn,
-    V5River
-);
+versions!(FlopGroupVersions, V6Flop, V6Turn, V6River);
 
 impl Versioned<FlopGroupVersions> for FlopGroup {
     fn build(version: &FlopGroupVersions, path: &str) -> Self {
-        let make_u = |samples, num_centroids| {
-            let rng = &mut rand::rng();
-            let equity: texture::Flop = try_load(&texture::TextureFlopVersions::V1, path);
-            let index = SuitIndex::new(2, 3);
+        assert_matches!(
+            version,
+            FlopGroupVersions::V6Flop | FlopGroupVersions::V6River | FlopGroupVersions::V6Turn
+        );
 
-            let centroids = emeans(
-                samples,
-                num_centroids,
-                texture::BINS,
-                Street::Flop,
-                rng,
-                |hand, community| equity.equity(hand, community, &index).to_vec(),
-            );
+        let rng = &mut rand::rng();
+        let equity: texture::Flop = try_load(&texture::TextureFlopVersions::V1, path);
+        let index = SuitIndex::new(2, 3);
 
-            Self {
-                db: make_db(&centroids, texture::BINS),
-                centroids,
-                equity,
-                index,
-            }
+        let samples = 1_000_000;
+        let num_centroids = match version {
+            FlopGroupVersions::V6Flop => 2000,
+            FlopGroupVersions::V6Turn => 40,
+            FlopGroupVersions::V6River => 10,
         };
+        let centroids = emeans(
+            samples,
+            num_centroids,
+            Street::Flop,
+            rng,
+            |hand, community| equity.equity(hand, community, &index),
+        );
 
-        let make_linear = |samples, num_centroids| {
-            let rng = &mut rand::rng();
-            let equity: texture::Flop = try_load(&texture::TextureFlopVersions::V1, path);
-            let index = SuitIndex::new(2, 3);
+        let mut db = Linear::new();
+        db.reset();
+        db.reserve(centroids.len());
+        for (i, centroid) in centroids.iter().enumerate() {
+            db.store(i as u64, centroid);
+        }
 
-            let centroids = emeans(
-                samples,
-                num_centroids,
-                texture::BINS,
-                Street::Flop,
-                rng,
-                |hand, community| equity.equity(hand, community, &index).to_vec(),
-            );
+        let mut cards_to_groups = vec![0; index.size()];
+        for (i, (hand, community)) in index.iter().enumerate() {
+            let (group, _distance) = db.query(&to_cdf(&equity.equity(hand, community, &index)));
+            cards_to_groups[i] = group as u16;
+        }
 
-            Self {
-                db: make_linear_db(&centroids),
-                centroids,
-                equity,
-                index,
-            }
-        };
-
-        let samples = 10000;
-        match version {
-            FlopGroupVersions::V1 => make_u(samples, 10),
-            FlopGroupVersions::V2 => make_u(samples, 30),
-            FlopGroupVersions::V3 => make_linear(samples, 30),
-            FlopGroupVersions::V4 => make_linear(samples, 200),
-            FlopGroupVersions::V5Flop => make_linear(1_000_000, 600),
-            FlopGroupVersions::V5Turn => make_linear(samples, 20),
-            FlopGroupVersions::V5River => make_linear(samples, 10),
-            FlopGroupVersions::Elbow => {
-                let rng = &mut rand::rng();
-                let equity: texture::Flop = try_load(&texture::TextureFlopVersions::V1, path);
-                let index = SuitIndex::new(2, 3);
-
-                for groups in [1, 2, 4, 8, 16, 32, 64, 128] {
-                    println!("info flop elbow {}", groups);
-                    _ = kmeans(
-                        10000,
-                        groups,
-                        texture::BINS,
-                        Street::Flop,
-                        rng,
-                        |hand, community| equity.equity(hand, community, &index).to_vec(),
-                    );
-                }
-
-                let groups = 1;
-                let centroids = kmeans(
-                    10000,
-                    groups,
-                    texture::BINS,
-                    Street::Flop,
-                    rng,
-                    |hand, community| equity.equity(hand, community, &index).to_vec(),
-                );
-
-                Self {
-                    db: make_db(&centroids, texture::BINS),
-                    centroids,
-                    equity,
-                    index,
-                }
-            }
+        Self {
+            cards_to_groups,
+            equity,
+            index,
         }
     }
 
     fn to_bytes(&self) -> Vec<u8> {
-        let data = EquityData {
-            centroids: self.centroids.clone(),
-        };
-        postcard::to_allocvec(&data).unwrap()
+        postcard::to_allocvec(&self.cards_to_groups).unwrap()
     }
 
     fn from_bytes(version: &FlopGroupVersions, path: &str, bytes: &[u8]) -> Self {
-        let data: EquityData = postcard::from_bytes(bytes).unwrap();
+        assert_matches!(
+            version,
+            FlopGroupVersions::V6Flop | FlopGroupVersions::V6River | FlopGroupVersions::V6Turn
+        );
+
+        let cards_to_groups: Vec<u16> = postcard::from_bytes(bytes).unwrap();
         let equity: texture::Flop = try_load(&texture::TextureFlopVersions::V1, path);
         let index = SuitIndex::new(2, 3);
-
-        match *version {
-            FlopGroupVersions::V1 | FlopGroupVersions::V2 => Self {
-                db: make_db(&data.centroids, texture::BINS),
-                centroids: data.centroids,
-                equity,
-                index,
-            },
-            FlopGroupVersions::V3
-            | FlopGroupVersions::V4
-            | FlopGroupVersions::V5Flop
-            | FlopGroupVersions::V5Turn
-            | FlopGroupVersions::V5River => Self {
-                db: make_linear_db(&data.centroids),
-                centroids: data.centroids,
-                equity,
-                index,
-            },
-            FlopGroupVersions::Elbow => unimplemented!(),
+        Self {
+            cards_to_groups,
+            equity,
+            index,
         }
     }
 
     fn should_cache(version: &FlopGroupVersions) -> bool {
         match *version {
-            FlopGroupVersions::V1
-            | FlopGroupVersions::V2
-            | FlopGroupVersions::V3
-            | FlopGroupVersions::V4
-            | FlopGroupVersions::V5Flop
-            | FlopGroupVersions::V5Turn
-            | FlopGroupVersions::V5River => true,
-            FlopGroupVersions::Elbow => false,
+            FlopGroupVersions::V6Flop | FlopGroupVersions::V6River | FlopGroupVersions::V6Turn => {
+                true
+            }
         }
     }
 }
 
 impl Group for FlopGroup {
     fn map(&self, hand: CardSet, community: CardSet) -> usize {
-        let equity = to_cdf(&self.equity.equity(hand, community, &self.index));
-        let (i, _distance) = self.db.query(&equity);
-        i as usize
+        self.cards_to_groups[self.index.map(hand, community)] as usize
     }
 
     fn size(&self) -> usize {
-        self.centroids.len()
+        self.cards_to_groups.len()
     }
 
-    fn repr(&self, i: usize) -> Option<Vec<f32>> {
-        Some(self.centroids[i].clone())
+    fn repr(&self, _i: usize) -> Option<Vec<f32>> {
+        None
     }
 }
 
 pub struct TurnGroup {
-    db: Box<dyn Vectordb>,
-    centroids: Vec<EquityVector>,
+    cards_to_groups: Vec<u16>,
     equity: texture::Turn,
     index: SuitIndex,
 }
 
-versions!(TurnGroupVersions, V1, V2, V3, V4, Elbow, V5Turn, V5River);
+versions!(TurnGroupVersions, V6Turn, V6River);
 
 impl Versioned<TurnGroupVersions> for TurnGroup {
     fn build(version: &TurnGroupVersions, path: &str) -> Self {
-        let make_u = |samples, num_centroids| {
-            let rng = &mut rand::rng();
-            let equity: texture::Turn = try_load(&texture::TextureTurnVersions::V1, path);
-            let index = SuitIndex::new(2, 4);
+        assert_matches!(
+            version,
+            TurnGroupVersions::V6Turn | TurnGroupVersions::V6River
+        );
 
-            let centroids = emeans(
-                samples,
-                num_centroids,
-                texture::BINS,
-                Street::Turn,
-                rng,
-                |hand, community| equity.equity(hand, community, &index).to_vec(),
-            );
+        let rng = &mut rand::rng();
+        let equity: texture::Turn = try_load(&texture::TextureTurnVersions::V1, path);
+        let index = SuitIndex::new(2, 4);
 
-            Self {
-                db: make_db(&centroids, texture::BINS),
-                centroids,
-                equity,
-                index,
-            }
+        let samples = 1_000_000;
+        let num_centroids = match version {
+            TurnGroupVersions::V6Turn => 3000,
+            TurnGroupVersions::V6River => 40,
         };
+        let centroids = emeans(
+            samples,
+            num_centroids,
+            Street::Turn,
+            rng,
+            |hand, community| equity.equity(hand, community, &index),
+        );
 
-        let make_linear = |samples, num_centroids| {
-            let rng = &mut rand::rng();
-            let equity: texture::Turn = try_load(&texture::TextureTurnVersions::V1, path);
-            let index = SuitIndex::new(2, 4);
+        let mut db = Linear::new();
+        db.reset();
+        db.reserve(centroids.len());
+        for (i, centroid) in centroids.iter().enumerate() {
+            db.store(i as u64, centroid);
+        }
 
-            let centroids = emeans(
-                samples,
-                num_centroids,
-                texture::BINS,
-                Street::Turn,
-                rng,
-                |hand, community| equity.equity(hand, community, &index).to_vec(),
-            );
+        let mut cards_to_groups = vec![0; index.size()];
+        for (i, (hand, community)) in index.iter().enumerate() {
+            let (group, _distance) = db.query(&to_cdf(&equity.equity(hand, community, &index)));
+            cards_to_groups[i] = group as u16;
+        }
 
-            Self {
-                db: make_linear_db(&centroids),
-                centroids,
-                equity,
-                index,
-            }
-        };
-
-        let samples = 10000;
-        match version {
-            TurnGroupVersions::V1 => make_u(samples, 8),
-            TurnGroupVersions::V2 => make_u(samples, 30),
-            TurnGroupVersions::V3 => make_linear(samples, 30),
-            TurnGroupVersions::V4 => make_linear(samples, 200),
-            TurnGroupVersions::V5Turn => make_linear(1_000_000, 600),
-            TurnGroupVersions::V5River => make_linear(1_000_000, 20),
-            TurnGroupVersions::Elbow => {
-                let rng = &mut rand::rng();
-                let equity: texture::Turn = try_load(&texture::TextureTurnVersions::V1, path);
-                let index = SuitIndex::new(2, 4);
-
-                for groups in [1, 2, 4, 8, 16, 32, 64, 128] {
-                    println!("info turn elbow {}", groups);
-                    _ = kmeans(
-                        10000,
-                        groups,
-                        texture::BINS,
-                        Street::Turn,
-                        rng,
-                        |hand, community| equity.equity(hand, community, &index).to_vec(),
-                    );
-                }
-
-                let groups = 1;
-                let centroids = kmeans(
-                    10000,
-                    groups,
-                    texture::BINS,
-                    Street::Turn,
-                    rng,
-                    |hand, community| equity.equity(hand, community, &index).to_vec(),
-                );
-
-                Self {
-                    db: make_db(&centroids, texture::BINS),
-                    centroids,
-                    equity,
-                    index,
-                }
-            }
+        Self {
+            cards_to_groups,
+            equity,
+            index,
         }
     }
 
     fn to_bytes(&self) -> Vec<u8> {
-        let data = EquityData {
-            centroids: self.centroids.clone(),
-        };
-        postcard::to_allocvec(&data).unwrap()
+        postcard::to_allocvec(&self.cards_to_groups).unwrap()
     }
 
     fn from_bytes(version: &TurnGroupVersions, path: &str, bytes: &[u8]) -> Self {
-        let data: EquityData = postcard::from_bytes(bytes).unwrap();
+        assert_matches!(
+            version,
+            TurnGroupVersions::V6Turn | TurnGroupVersions::V6River
+        );
+
+        let cards_to_groups: Vec<u16> = postcard::from_bytes(bytes).unwrap();
         let equity: texture::Turn = try_load(&texture::TextureTurnVersions::V1, path);
         let index = SuitIndex::new(2, 4);
-
-        match *version {
-            TurnGroupVersions::V1 | TurnGroupVersions::V2 => Self {
-                db: make_db(&data.centroids, texture::BINS),
-                centroids: data.centroids,
-                equity,
-                index,
-            },
-            TurnGroupVersions::V3
-            | TurnGroupVersions::V4
-            | TurnGroupVersions::V5Turn
-            | TurnGroupVersions::V5River => Self {
-                db: make_linear_db(&data.centroids),
-                centroids: data.centroids,
-                equity,
-                index,
-            },
-            TurnGroupVersions::Elbow => unimplemented!(),
+        Self {
+            cards_to_groups,
+            equity,
+            index,
         }
     }
 
     fn should_cache(version: &TurnGroupVersions) -> bool {
         match *version {
-            TurnGroupVersions::V1
-            | TurnGroupVersions::V2
-            | TurnGroupVersions::V3
-            | TurnGroupVersions::V4
-            | TurnGroupVersions::V5Turn
-            | TurnGroupVersions::V5River => true,
-            TurnGroupVersions::Elbow => false,
+            TurnGroupVersions::V6Turn | TurnGroupVersions::V6River => true,
         }
     }
 }
 
 impl Group for TurnGroup {
     fn map(&self, hand: CardSet, community: CardSet) -> usize {
-        let equity = to_cdf(&self.equity.equity(hand, community, &self.index));
-        let (i, _distance) = self.db.query(&equity);
-        i as usize
+        self.cards_to_groups[self.index.map(hand, community)] as usize
     }
 
     fn size(&self) -> usize {
-        self.centroids.len()
+        self.cards_to_groups.len()
     }
 
-    fn repr(&self, i: usize) -> Option<Vec<f32>> {
-        Some(self.centroids[i].clone())
+    fn repr(&self, _i: usize) -> Option<Vec<f32>> {
+        None
     }
 }
 
-// TODO: consider better textures (distribution like)
 pub struct RiverGroup {
-    db: Box<dyn Vectordb>,
-    centroids: Vec<EquityVector>,
+    cards_to_groups: Vec<u16>,
     equity: texture::River,
     index: SuitIndex,
 }
 
-versions!(RiverGroupVersions, V1, V2, V3, V4, Elbow, V5River);
+versions!(RiverGroupVersions, V6River);
 
 impl Versioned<RiverGroupVersions> for RiverGroup {
     fn build(version: &RiverGroupVersions, path: &str) -> Self {
-        let make_u = |samples, num_centroids| {
-            let rng = &mut rand::rng();
-            let equity: texture::River = try_load(&texture::TextureRiverVersions::V1, path);
-            let index = SuitIndex::new(2, 5);
+        assert_matches!(version, RiverGroupVersions::V6River);
 
-            let centroids = emeans(
-                samples,
-                num_centroids,
-                1,
-                Street::River,
-                rng,
-                |hand, community| vec![equity.equity(hand, community, &index)],
-            );
+        let rng = &mut rand::rng();
+        let equity: texture::River = try_load(&texture::TextureRiverVersions::V1, path);
+        let index = SuitIndex::new(2, 5);
 
-            Self {
-                db: make_db(&centroids, 1),
-                centroids,
-                equity,
-                index,
-            }
-        };
+        let samples = 1_000_000;
+        let num_centroids = 500;
+        let centroids = emeans(
+            samples,
+            num_centroids,
+            Street::River,
+            rng,
+            |hand, community| [equity.equity(hand, community, &index)],
+        );
 
-        let make_linear = |samples, num_centroids| {
-            let rng = &mut rand::rng();
-            let equity: texture::River = try_load(&texture::TextureRiverVersions::V1, path);
-            let index = SuitIndex::new(2, 5);
+        let mut db = Bsearch::new();
+        db.reset();
+        db.reserve(centroids.len());
+        for (i, centroid) in centroids.iter().enumerate() {
+            db.store(i as u64, centroid[0]);
+        }
 
-            let centroids = emeans(
-                samples,
-                num_centroids,
-                1,
-                Street::River,
-                rng,
-                |hand, community| vec![equity.equity(hand, community, &index)],
-            );
+        let mut cards_to_groups = vec![0; index.size()];
+        for (i, (hand, community)) in index.iter().enumerate() {
+            let (group, _distance) = db.query(equity.equity(hand, community, &index));
+            cards_to_groups[i] = group as u16;
+        }
 
-            Self {
-                db: make_linear_db(&centroids),
-                centroids,
-                equity,
-                index,
-            }
-        };
-
-        let samples = 10000;
-        match *version {
-            RiverGroupVersions::V1 => make_u(samples, 8),
-            RiverGroupVersions::V2 => make_u(samples, 10),
-            RiverGroupVersions::V3 => make_linear(samples, 10),
-            RiverGroupVersions::V4 => make_linear(samples, 100),
-            RiverGroupVersions::V5River => make_linear(1_000_000, 200),
-            RiverGroupVersions::Elbow => {
-                let rng = &mut rand::rng();
-                let equity: texture::River = try_load(&texture::TextureRiverVersions::V1, path);
-                let index = SuitIndex::new(2, 5);
-
-                for groups in [1, 2, 4, 8, 16, 32, 64, 128] {
-                    println!("info river elbow {}", groups);
-                    _ = kmeans(10000, groups, 1, Street::River, rng, |hand, community| {
-                        vec![equity.equity(hand, community, &index)]
-                    });
-                }
-
-                let groups = 1;
-                let centroids = kmeans(10000, groups, 1, Street::River, rng, |hand, community| {
-                    vec![equity.equity(hand, community, &index)]
-                });
-
-                Self {
-                    db: make_db(&centroids, 1),
-                    centroids,
-                    equity,
-                    index,
-                }
-            }
+        Self {
+            cards_to_groups,
+            equity,
+            index,
         }
     }
 
     fn to_bytes(&self) -> Vec<u8> {
-        let data = EquityData {
-            centroids: self.centroids.clone(),
-        };
-        postcard::to_allocvec(&data).unwrap()
+        postcard::to_allocvec(&self.cards_to_groups).unwrap()
     }
 
     fn from_bytes(version: &RiverGroupVersions, path: &str, bytes: &[u8]) -> Self {
-        let data: EquityData = postcard::from_bytes(bytes).unwrap();
+        assert_matches!(version, RiverGroupVersions::V6River);
+
+        let cards_to_groups: Vec<u16> = postcard::from_bytes(bytes).unwrap();
         let equity: texture::River = try_load(&texture::TextureRiverVersions::V1, path);
         let index = SuitIndex::new(2, 5);
-
-        match *version {
-            RiverGroupVersions::V1 | RiverGroupVersions::V2 => Self {
-                db: make_db(&data.centroids, 1),
-                centroids: data.centroids,
-                equity,
-                index,
-            },
-            RiverGroupVersions::V3 | RiverGroupVersions::V4 | RiverGroupVersions::V5River => Self {
-                db: make_linear_db(&data.centroids),
-                centroids: data.centroids,
-                equity,
-                index,
-            },
-            RiverGroupVersions::Elbow => unimplemented!(),
+        Self {
+            cards_to_groups,
+            equity,
+            index,
         }
     }
 
     fn should_cache(version: &RiverGroupVersions) -> bool {
         match *version {
-            RiverGroupVersions::V1
-            | RiverGroupVersions::V2
-            | RiverGroupVersions::V3
-            | RiverGroupVersions::V4
-            | RiverGroupVersions::V5River => true,
-            RiverGroupVersions::Elbow => false,
+            RiverGroupVersions::V6River => true,
         }
     }
 }
 
 impl Group for RiverGroup {
     fn map(&self, hand: CardSet, community: CardSet) -> usize {
-        let equity = vec![self.equity.equity(hand, community, &self.index)];
-        let (i, _distance) = self.db.query(&equity);
-        i as usize
+        self.cards_to_groups[self.index.map(hand, community)] as usize
     }
 
     fn size(&self) -> usize {
-        self.centroids.len()
+        self.cards_to_groups.len()
     }
 
-    fn repr(&self, i: usize) -> Option<Vec<f32>> {
-        Some(self.centroids[i].clone())
+    fn repr(&self, _i: usize) -> Option<Vec<f32>> {
+        None
     }
 }
