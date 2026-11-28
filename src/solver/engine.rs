@@ -1,4 +1,4 @@
-use core::{num, panic};
+use core::panic;
 use std::{
     fs::File,
     io::{self, BufReader, BufWriter, Read, Write},
@@ -9,13 +9,12 @@ use fxhash::FxHashMap;
 use rand::{
     Rng, RngExt, SeedableRng,
     distr::{Distribution, weighted::WeightedIndex},
-    rng,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     arena::ui::SolverProgram,
-    game::board::{Action, Board, CardState, Outcome, Player, Street},
+    game::board::{Action, Board, CardState, Outcome, Player},
     solver::group::{EngineGroupCache, EngineGroups},
 };
 

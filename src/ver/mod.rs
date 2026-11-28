@@ -1,7 +1,4 @@
-use std::{
-    env, fs,
-    path::PathBuf,
-};
+use std::{env, fs, path::PathBuf};
 
 #[macro_export]
 macro_rules! versions {
@@ -79,7 +76,7 @@ mod test {
             todo!()
         }
 
-        fn from_bytes(_version: &TestVersion, path: &str, _bytes: &[u8]) -> Self {
+        fn from_bytes(_version: &TestVersion, _path: &str, _bytes: &[u8]) -> Self {
             todo!()
         }
 

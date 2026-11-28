@@ -308,7 +308,6 @@ impl Group for UnitGroup {
 
 pub struct PreflopGroup {
     cards_to_groups: Vec<u16>,
-    equity: sample::Preflop,
     index: SuitIndex,
 }
 
@@ -323,8 +322,6 @@ impl Versioned<PreflopGroupVersions> for PreflopGroup {
 
         let equity: sample::Preflop = try_load(&sample::SamplePreflopVersions::V2, path);
         let index = SuitIndex::new(2, 0);
-        const BINS: usize = sample::BINS;
-
         let centroids = emeans(
             samples,
             groups,
@@ -348,7 +345,6 @@ impl Versioned<PreflopGroupVersions> for PreflopGroup {
 
         Self {
             cards_to_groups,
-            equity,
             index,
         }
     }
@@ -357,15 +353,13 @@ impl Versioned<PreflopGroupVersions> for PreflopGroup {
         postcard::to_allocvec(&self.cards_to_groups).unwrap()
     }
 
-    fn from_bytes(version: &PreflopGroupVersions, path: &str, bytes: &[u8]) -> Self {
+    fn from_bytes(version: &PreflopGroupVersions, _path: &str, bytes: &[u8]) -> Self {
         assert_matches!(version, PreflopGroupVersions::V6Flop);
 
         let cards_to_groups: Vec<u16> = postcard::from_bytes(bytes).unwrap();
-        let equity: sample::Preflop = try_load(&sample::SamplePreflopVersions::V2, path);
         let index = SuitIndex::new(2, 0);
         Self {
             cards_to_groups,
-            equity,
             index,
         }
     }
@@ -393,7 +387,6 @@ impl Group for PreflopGroup {
 
 pub struct FlopGroup {
     cards_to_groups: Vec<u16>,
-    equity: texture::Flop,
     index: SuitIndex,
 }
 
@@ -439,7 +432,6 @@ impl Versioned<FlopGroupVersions> for FlopGroup {
 
         Self {
             cards_to_groups,
-            equity,
             index,
         }
     }
@@ -448,18 +440,16 @@ impl Versioned<FlopGroupVersions> for FlopGroup {
         postcard::to_allocvec(&self.cards_to_groups).unwrap()
     }
 
-    fn from_bytes(version: &FlopGroupVersions, path: &str, bytes: &[u8]) -> Self {
+    fn from_bytes(version: &FlopGroupVersions, _path: &str, bytes: &[u8]) -> Self {
         assert_matches!(
             version,
             FlopGroupVersions::V6Flop | FlopGroupVersions::V6River | FlopGroupVersions::V6Turn
         );
 
         let cards_to_groups: Vec<u16> = postcard::from_bytes(bytes).unwrap();
-        let equity: texture::Flop = try_load(&texture::TextureFlopVersions::V1, path);
         let index = SuitIndex::new(2, 3);
         Self {
             cards_to_groups,
-            equity,
             index,
         }
     }
@@ -489,7 +479,6 @@ impl Group for FlopGroup {
 
 pub struct TurnGroup {
     cards_to_groups: Vec<u16>,
-    equity: texture::Turn,
     index: SuitIndex,
 }
 
@@ -534,7 +523,6 @@ impl Versioned<TurnGroupVersions> for TurnGroup {
 
         Self {
             cards_to_groups,
-            equity,
             index,
         }
     }
@@ -543,18 +531,16 @@ impl Versioned<TurnGroupVersions> for TurnGroup {
         postcard::to_allocvec(&self.cards_to_groups).unwrap()
     }
 
-    fn from_bytes(version: &TurnGroupVersions, path: &str, bytes: &[u8]) -> Self {
+    fn from_bytes(version: &TurnGroupVersions, _path: &str, bytes: &[u8]) -> Self {
         assert_matches!(
             version,
             TurnGroupVersions::V6Turn | TurnGroupVersions::V6River
         );
 
         let cards_to_groups: Vec<u16> = postcard::from_bytes(bytes).unwrap();
-        let equity: texture::Turn = try_load(&texture::TextureTurnVersions::V1, path);
         let index = SuitIndex::new(2, 4);
         Self {
             cards_to_groups,
-            equity,
             index,
         }
     }
@@ -582,7 +568,6 @@ impl Group for TurnGroup {
 
 pub struct RiverGroup {
     cards_to_groups: Vec<u16>,
-    equity: texture::River,
     index: SuitIndex,
 }
 
@@ -621,7 +606,6 @@ impl Versioned<RiverGroupVersions> for RiverGroup {
 
         Self {
             cards_to_groups,
-            equity,
             index,
         }
     }
@@ -630,15 +614,13 @@ impl Versioned<RiverGroupVersions> for RiverGroup {
         postcard::to_allocvec(&self.cards_to_groups).unwrap()
     }
 
-    fn from_bytes(version: &RiverGroupVersions, path: &str, bytes: &[u8]) -> Self {
+    fn from_bytes(version: &RiverGroupVersions, _path: &str, bytes: &[u8]) -> Self {
         assert_matches!(version, RiverGroupVersions::V6River);
 
         let cards_to_groups: Vec<u16> = postcard::from_bytes(bytes).unwrap();
-        let equity: texture::River = try_load(&texture::TextureRiverVersions::V1, path);
         let index = SuitIndex::new(2, 5);
         Self {
             cards_to_groups,
-            equity,
             index,
         }
     }

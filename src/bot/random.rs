@@ -19,7 +19,6 @@ pub struct Caller;
 
 impl Bot for Caller {
     fn play(&mut self, board: &Board, _history: &[Action]) -> Action {
-        let mut rng = rand::rng();
         let actions = board.get_actions();
         actions[1]
     }
@@ -29,7 +28,6 @@ pub struct Raiser;
 
 impl Bot for Raiser {
     fn play(&mut self, board: &Board, _history: &[Action]) -> Action {
-        let mut rng = rand::rng();
         let actions = board.get_actions();
         actions[if actions.len() == 3 { 2 } else { 1 }]
     }

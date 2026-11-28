@@ -1,4 +1,3 @@
-use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,7 +10,7 @@ use crate::{
         group::Group,
         index::{SuitIndex, choose, choose_usize},
     },
-    ver::{self, Versioned},
+    ver::Versioned,
     versions,
 };
 
@@ -151,7 +150,7 @@ versions!(TextureTurnVersions, V1);
 
 impl Versioned<TextureTurnVersions> for Turn {
     /// Estimated C(52, 4) * C(48, 1) * C(47, 2) = 14e9
-    fn build(version: &TextureTurnVersions, path: &str) -> Self {
+    fn build(version: &TextureTurnVersions, _path: &str) -> Self {
         assert!(*version == TextureTurnVersions::V1);
 
         let community_cards = Street::Turn.visible_community();
@@ -211,7 +210,7 @@ versions!(TextureFlopVersions, V1);
 
 impl Versioned<TextureFlopVersions> for Flop {
     /// Estimated C(52, 3) * C(49, 2) * C(47, 2) = 28e9
-    fn build(version: &TextureFlopVersions, path: &str) -> Self {
+    fn build(version: &TextureFlopVersions, _path: &str) -> Self {
         assert!(*version == TextureFlopVersions::V1);
 
         let community_cards = Street::Flop.visible_community();

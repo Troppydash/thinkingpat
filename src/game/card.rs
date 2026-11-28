@@ -4,8 +4,7 @@ use std::{
 };
 
 use arrayvec::ArrayVec;
-use rand::{Rng, RngExt, rngs::ThreadRng, seq::index};
-use serde::{Deserialize, Serialize};
+use rand::{Rng, RngExt};
 
 use crate::bits;
 

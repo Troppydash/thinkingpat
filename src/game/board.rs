@@ -5,9 +5,8 @@ use std::{
 };
 
 use arrayvec::ArrayVec;
-use rand::{rngs::ThreadRng, seq::index};
+use rand::rngs::ThreadRng;
 use serde::{Deserialize, Serialize};
-use smallvec::{SmallVec, smallvec};
 
 use crate::game::{
     card::{Card, CardSet},

@@ -114,10 +114,10 @@ pub struct Preflop {
 }
 
 // V1: 10 bins, 100 hole, 100 community
-versions!(SamplePreflopVersions, V1, V2);
+versions!(SamplePreflopVersions, V2);
 
 impl Versioned<SamplePreflopVersions> for Preflop {
-    fn build(version: &SamplePreflopVersions, path: &str) -> Self {
+    fn build(version: &SamplePreflopVersions, _path: &str) -> Self {
         assert!(*version == SamplePreflopVersions::V2);
 
         let hand_index = SuitIndex::new(2, 0);
