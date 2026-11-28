@@ -308,6 +308,7 @@ impl Group for UnitGroup {
 
 pub struct PreflopGroup {
     cards_to_groups: Vec<u16>,
+    size: usize,
     index: SuitIndex,
 }
 
@@ -345,6 +346,7 @@ impl Versioned<PreflopGroupVersions> for PreflopGroup {
 
         Self {
             cards_to_groups,
+            size: groups,
             index,
         }
     }
@@ -360,6 +362,7 @@ impl Versioned<PreflopGroupVersions> for PreflopGroup {
         let index = SuitIndex::new(2, 0);
         Self {
             cards_to_groups,
+            size: 50,
             index,
         }
     }
@@ -377,7 +380,7 @@ impl Group for PreflopGroup {
     }
 
     fn size(&self) -> usize {
-        self.cards_to_groups.len()
+        self.size
     }
 
     fn repr(&self, _i: usize) -> Option<Vec<f32>> {
@@ -387,6 +390,7 @@ impl Group for PreflopGroup {
 
 pub struct FlopGroup {
     cards_to_groups: Vec<u16>,
+    size: usize,
     index: SuitIndex,
 }
 
@@ -432,6 +436,7 @@ impl Versioned<FlopGroupVersions> for FlopGroup {
 
         Self {
             cards_to_groups,
+            size: num_centroids,
             index,
         }
     }
@@ -448,8 +453,14 @@ impl Versioned<FlopGroupVersions> for FlopGroup {
 
         let cards_to_groups: Vec<u16> = postcard::from_bytes(bytes).unwrap();
         let index = SuitIndex::new(2, 3);
+        let num_centroids = match version {
+            FlopGroupVersions::V6Flop => 2000,
+            FlopGroupVersions::V6Turn => 40,
+            FlopGroupVersions::V6River => 10,
+        };
         Self {
             cards_to_groups,
+            size: num_centroids,
             index,
         }
     }
@@ -469,7 +480,7 @@ impl Group for FlopGroup {
     }
 
     fn size(&self) -> usize {
-        self.cards_to_groups.len()
+        self.size
     }
 
     fn repr(&self, _i: usize) -> Option<Vec<f32>> {
@@ -479,6 +490,7 @@ impl Group for FlopGroup {
 
 pub struct TurnGroup {
     cards_to_groups: Vec<u16>,
+    size: usize,
     index: SuitIndex,
 }
 
@@ -523,6 +535,7 @@ impl Versioned<TurnGroupVersions> for TurnGroup {
 
         Self {
             cards_to_groups,
+            size: num_centroids,
             index,
         }
     }
@@ -539,8 +552,13 @@ impl Versioned<TurnGroupVersions> for TurnGroup {
 
         let cards_to_groups: Vec<u16> = postcard::from_bytes(bytes).unwrap();
         let index = SuitIndex::new(2, 4);
+        let num_centroids = match version {
+            TurnGroupVersions::V6Turn => 3000,
+            TurnGroupVersions::V6River => 40,
+        };
         Self {
             cards_to_groups,
+            size: num_centroids,
             index,
         }
     }
@@ -558,7 +576,7 @@ impl Group for TurnGroup {
     }
 
     fn size(&self) -> usize {
-        self.cards_to_groups.len()
+        self.size
     }
 
     fn repr(&self, _i: usize) -> Option<Vec<f32>> {
@@ -568,6 +586,7 @@ impl Group for TurnGroup {
 
 pub struct RiverGroup {
     cards_to_groups: Vec<u16>,
+    size: usize,
     index: SuitIndex,
 }
 
@@ -606,6 +625,7 @@ impl Versioned<RiverGroupVersions> for RiverGroup {
 
         Self {
             cards_to_groups,
+            size: num_centroids,
             index,
         }
     }
@@ -621,6 +641,7 @@ impl Versioned<RiverGroupVersions> for RiverGroup {
         let index = SuitIndex::new(2, 5);
         Self {
             cards_to_groups,
+            size: 500,
             index,
         }
     }
@@ -638,7 +659,7 @@ impl Group for RiverGroup {
     }
 
     fn size(&self) -> usize {
-        self.cards_to_groups.len()
+        self.size
     }
 
     fn repr(&self, _i: usize) -> Option<Vec<f32>> {

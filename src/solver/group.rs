@@ -4,11 +4,16 @@ use crate::{
     game::{
         board::{Board, CardState, Player, Street},
         card::CardSet,
-    }, group::{
+    },
+    group::{
         equity::{
-            FlopGroup, FlopGroupVersions, PreflopExactGroup, PreflopGroup, PreflopGroupVersions, RiverGroup, RiverGroupVersions, TurnGroup, TurnGroupVersions, UnitGroup,
-        }, group::Group,
-    }, ver::{Versioned, try_load}, versions,
+            FlopGroup, FlopGroupVersions, PreflopExactGroup, PreflopGroup, PreflopGroupVersions,
+            RiverGroup, RiverGroupVersions, TurnGroup, TurnGroupVersions, UnitGroup,
+        },
+        group::Group,
+    },
+    ver::{Versioned, try_load},
+    versions,
 };
 
 pub struct EngineGroupCache {

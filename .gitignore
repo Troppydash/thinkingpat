@@ -9,3 +9,6 @@ docs/
 builds/
 
 .DS_Store
+
+/data_backup
+/checkpoints

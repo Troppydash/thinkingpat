@@ -44,47 +44,52 @@ fn visualize_groups(samples: usize, path: &str) {
     let rng = &mut rand::rng();
     let engine_groups = try_load::<EngineGroupsVersions, EngineGroups>(&LATEST, path);
 
-    engine_groups.iter_groups(|street, substreet, group| {
-        println!(
-            "info street {} substreet {}",
-            street.to_string(),
-            substreet.to_string()
-        );
-        let mut table = vec![vec![]; group.size()];
-        for _ in 0..samples {
-            let (hand, community) = CardSet::sample2(rng, 2, substreet.visible_community());
-            let group = group.map(hand, community);
-            table[group].push((hand, community));
-        }
+    // engine_groups.iter_groups(|street, substreet, group| {
+    //     println!(
+    //         "info street {} substreet {}",
+    //         street.to_string(),
+    //         substreet.to_string()
+    //     );
+    //     let mut table = vec![vec![]; group.size()];
+    //     for _ in 0..samples {
+    //         let (hand, community) = CardSet::sample2(rng, 2, substreet.visible_community());
+    //         let group = group.map(hand, community);
+    //         table[group].push((hand, community));
+    //     }
 
-        for (i, entries) in table.iter().enumerate() {
-            println!("info group {} entries {}", i, entries.len());
-        }
+    //     for (i, entries) in table.iter().enumerate() {
+    //         println!("info group {} entries {}", i, entries.len());
+    //     }
 
-        for (i, entries) in table.iter().enumerate() {
-            println!("info group {}", i);
-            if let Some(repr) = group.repr(i) {
-                println!("info {:?}", to_pdf(&repr));
-            }
-            for (hand, community) in entries {
-                println!("info {} | {}", hand.to_string(), community.to_string());
-            }
-        }
-    });
+    //     for (i, entries) in table.iter().enumerate() {
+    //         println!("info group {}", i);
+    //         if let Some(repr) = group.repr(i) {
+    //             println!("info {:?}", to_pdf(&repr));
+    //         }
+    //         for (hand, community) in entries {
+    //             println!("info {} | {}", hand.to_string(), community.to_string());
+    //         }
+    //     }
+    // });
 }
 
-fn cfr_solve(filename: &str, path: &str, reference: (&str, &str), iters: usize) {
-    let (reference_binary, reference_inference_bin) = reference;
-    let mut reference_program = BinaryProgram::new(reference_binary);
-    reference_program.load(path, reference_inference_bin);
+fn cfr_solve(filename: &str, path: &str, reference: Option<(&str, &str)>, iters: usize) {
+    let mut reference_program = reference.map(|(reference_binary, reference_inference_bin)| {
+        let mut reference_program = BinaryProgram::new(reference_binary);
+        reference_program.load(path, reference_inference_bin);
+        reference_program
+    });
 
     let groups = try_load(&LATEST, path);
     let mut solver = Solver::new(groups);
-    solver.solve(filename, iters, |solver| {
-        let engines: Vec<Box<dyn SolverProgram>> =
-            vec![Box::new(solver), Box::new(&mut reference_program)];
-        let mut arena = ProgramArena::new(engines);
-        arena.play(10000);
+    solver.solve(filename, iters, |solver| match &mut reference_program {
+        None => println!("warn skipping eval"),
+        Some(reference_program) => {
+            let engines: Vec<Box<dyn SolverProgram>> =
+                vec![Box::new(solver), Box::new(reference_program)];
+            let mut arena = ProgramArena::new(engines);
+            arena.play(10000);
+        }
     });
 }
 
@@ -133,18 +138,19 @@ fn ui(args: Vec<String>) {
                 "solve" => {
                     let path = parts[1];
                     let filename = parts[2];
-                    let [reference_binary, reference_inference_bin] = parts[3]
-                        .split(":")
-                        .collect::<Vec<&str>>()
-                        .try_into()
-                        .unwrap();
 
-                    cfr_solve(
-                        filename,
-                        path,
-                        (reference_binary, reference_inference_bin),
-                        usize::MAX,
-                    );
+                    let reference = if parts.len() < 4 {
+                        None
+                    } else {
+                        let [a, b] = parts[3]
+                            .split(":")
+                            .collect::<Vec<&str>>()
+                            .try_into()
+                            .unwrap();
+                        Some((a, b))
+                    };
+
+                    cfr_solve(filename, path, reference, usize::MAX);
                 }
                 "export" => {
                     let path = parts[1];
