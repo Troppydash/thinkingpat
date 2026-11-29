@@ -14,13 +14,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     arena::ui::SolverProgram,
-    game::board::{Action, Board, CardState, Outcome, Player},
+    game::board::{
+        Action, Board, CardState,
+        Outcome::{self},
+        Player, Street,
+    },
     solver::group::{EngineGroupCache, EngineGroups},
 };
 
-pub const MAX_ACTIONS: usize = 3;
+const ITER_PRINT: usize = 100_000;
+
+/// aim for per 5 min
+const ITER_SAVE: usize = 20_000_000;
+
+/// aim for per 5 min
+const ITER_RESPONSE: usize = 5_000_000;
+
 const DISCOUNT_NODES_PER_PERIOD: u64 = 20_000_000;
+
+pub const MAX_ACTIONS: usize = 3;
 pub type Actions = [f32; MAX_ACTIONS];
+
 type Belief = Vec<(Board, f64)>;
 type Response = FxHashMap<(usize, usize), usize>;
 
@@ -82,13 +96,31 @@ fn sample_strategy(strategy: &Actions, actions: usize, rng: &mut impl Rng) -> us
     return actions - 1;
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, PartialOrd)]
+enum Winnings {
+    None,
+    Value([i16; Player::COUNT]),
+    BBValue([i16; Player::COUNT]),
+}
+
 /// Note that the history is encapsulated in the children *pointers
 #[derive(Copy, Clone, Serialize, Deserialize)]
 pub struct BettingNode {
-    // indices of action childs
-    pub children: [Option<usize>; MAX_ACTIONS],
-    // group indexed
+    /// indices of action childs
+    pub children: [usize; MAX_ACTIONS],
+    /// group indexed
     pub policy_offset: usize,
+    // metadata //
+    winnings: Winnings,
+    stm: Player,
+    street: Street,
+    actions: usize,
+}
+
+impl BettingNode {
+    pub fn is_terminal(&self) -> bool {
+        self.winnings != Winnings::None
+    }
 }
 
 pub struct Solver {
@@ -113,12 +145,11 @@ impl Solver {
         }
     }
 
-    fn estimate_tree(&self) -> usize {
-        2usize.pow(4 * 4)
-    }
-
     fn estimate_memory(&self) -> usize {
-        self.estimate_tree() * self.groups.size()
+        let nodes = 3200;
+        let groups = self.groups.size();
+
+        nodes * size_of::<BettingNode>() + nodes * groups * size_of::<InfosetData>() / 2
     }
 
     fn make_group_caches(&self, boards: &[Board]) -> FxHashMap<CardState, EngineGroupCache> {
@@ -136,33 +167,57 @@ impl Solver {
         output
     }
 
-    fn traverse(&mut self, board: &Board, policy_len: &mut usize) -> Option<usize> {
-        if board.outcome() != Outcome::Ongoing {
-            return None;
+    fn traverse(
+        &mut self,
+        board: &Board,
+        prev_action: Option<&Action>,
+        policy_len: &mut usize,
+    ) -> usize {
+        if let Outcome::Winnings(winnings) = board.outcome() {
+            let winnings = match prev_action {
+                None | Some(Action::Fold) => Winnings::Value(winnings),
+                _ => Winnings::BBValue([board.pot() / 2, -board.pot() / 2]),
+            };
+
+            // only winnings is important
+            self.nodes.push(BettingNode {
+                children: [usize::MAX; MAX_ACTIONS],
+                policy_offset: usize::MAX,
+                winnings,
+                stm: Player::BB,
+                street: Street::Preflop,
+                actions: 0,
+            });
+
+            return self.nodes.len() - 1;
         }
 
         let groups: usize = self.groups.street_size(board.street());
+        let actions = board.get_actions();
         let node_id = self.nodes.len();
         self.nodes.push(BettingNode {
-            children: [None; MAX_ACTIONS],
+            children: [usize::MAX; MAX_ACTIONS],
             policy_offset: *policy_len,
+            winnings: Winnings::None,
+            stm: board.stm(),
+            street: board.street(),
+            actions: actions.len(),
         });
         *policy_len += groups;
 
-        let actions = board.get_actions();
         for (i, action) in actions.iter().enumerate() {
             let mut new_board = board.clone();
             new_board.play(*action);
-            self.nodes[node_id].children[i] = self.traverse(&new_board, policy_len);
+            self.nodes[node_id].children[i] = self.traverse(&new_board, Some(action), policy_len);
         }
 
-        Some(node_id)
+        node_id
     }
 
     fn make_betting_tree(&mut self) {
         self.nodes.clear();
         let mut policy_len = 0;
-        self.traverse(&Board::new(), &mut policy_len);
+        self.traverse(&Board::new(), None, &mut policy_len);
 
         self.policies = Self::make_policies(policy_len);
     }
@@ -231,15 +286,11 @@ impl Solver {
     }
 
     #[inline]
-    fn prefetch(
-        &self,
-        child_node: Option<usize>,
-        new_board: &Board,
-        group_cache: &EngineGroupCache,
-    ) {
-        if let Some(child_node) = child_node {
-            let child_group = group_cache.get(new_board.stm(), new_board.street());
-            let policy_offset = self.nodes[child_node].policy_offset + child_group;
+    fn prefetch(&self, child_node: usize, group_cache: &EngineGroupCache) {
+        let node = &self.nodes[child_node];
+        if !node.is_terminal() {
+            let child_group = group_cache.get(node.stm, node.street);
+            let policy_offset = node.policy_offset + child_group;
             #[cfg(target_arch = "x86_64")]
             {
                 unsafe {
@@ -266,55 +317,60 @@ impl Solver {
     fn mc_cfr(
         &mut self,
         responder: Player,
-        board: &Board,
-        node: Option<usize>,
+        base_board: &Board,
+        node_index: usize,
         group_cache: &EngineGroupCache,
         rng: &mut impl Rng,
     ) -> f64 {
         self.nodes_touched += 1;
+
         // terminal
-        // TODO: we actually don't need board
-        if let Outcome::Winnings(winnings) = board.outcome() {
+        if self.nodes[node_index].is_terminal() {
+            let winnings = match self.nodes[node_index].winnings {
+                Winnings::None => panic!(),
+                Winnings::Value(winnings) => winnings,
+                Winnings::BBValue(winnings) => match base_board.expert_showdown() {
+                    None => [0, 0],
+                    Some(Player::BB) => winnings,
+                    Some(Player::SB) => [winnings[1], winnings[0]],
+                },
+            };
+
             return winnings[responder as usize] as f64;
         }
 
-        let node = node.unwrap();
+        let node = &self.nodes[node_index];
+        let stm = node.stm;
+        let street = node.street;
+        let actions = node.actions;
 
-        let actions = board.get_actions();
-        let group = group_cache.get(board.stm(), board.street());
+        let group = group_cache.get(stm, street);
 
         let discount_period = self.discount_period;
-        self.policy_mut(node, group).discount_to(discount_period);
+        self.policy_mut(node_index, group)
+            .discount_to(discount_period);
 
-        let data = *self.policy(node, group);
-        let strategy = self.regret_matching(&data, actions.len(), rng);
+        let data = *self.policy(node_index, group);
+        let strategy = self.regret_matching(&data, actions, rng);
 
         let value: f64;
-        if board.stm() != responder {
-            let sampled = sample_strategy(&strategy, actions.len(), rng);
-            let action = actions[sampled];
+        if stm != responder {
+            let sampled = sample_strategy(&strategy, actions, rng);
+            let child_node = self.nodes[node_index].children[sampled];
+            value = self.mc_cfr(responder, &base_board, child_node, group_cache, rng);
 
-            let mut new_board = board.clone();
-            new_board.play(action);
-
-            let child_node = self.nodes[node].children[sampled];
-            value = self.mc_cfr(responder, &new_board, child_node, group_cache, rng);
-
-            let data = self.policy_mut(node, group);
-            for i in 0..actions.len() {
+            let data = self.policy_mut(node_index, group);
+            for i in 0..actions {
                 data.strategy_sum[i] += strategy[i];
             }
         } else {
             let mut counterfactual_value = [0.0_f64; MAX_ACTIONS];
-            for (i, action) in actions.iter().enumerate() {
-                let mut new_board = board.clone();
-                new_board.play(*action);
-
-                let child_node = self.nodes[node].children[i];
-                self.prefetch(child_node, &new_board, group_cache);
+            for i in 0..actions {
+                let child_node = self.nodes[node_index].children[i];
+                self.prefetch(child_node, group_cache);
 
                 counterfactual_value[i] =
-                    self.mc_cfr(responder, &new_board, child_node, group_cache, rng);
+                    self.mc_cfr(responder, &base_board, child_node, group_cache, rng);
             }
 
             value = counterfactual_value
@@ -324,8 +380,8 @@ impl Solver {
                 .sum();
 
             // regret sum update
-            let data = self.policy_mut(node, group);
-            for i in 0..actions.len() {
+            let data = self.policy_mut(node_index, group);
+            for i in 0..actions {
                 data.regret_sum[i] += (counterfactual_value[i] - value) as f32;
             }
         }
@@ -333,6 +389,7 @@ impl Solver {
         return value;
     }
 
+    /*
     fn build_response(
         &self,
         responder: Player,
@@ -520,17 +577,12 @@ impl Solver {
         let variance = m2 / (iters - 1).max(1) as f64;
         (mean, 1.96 * (variance / iters as f64).sqrt())
     }
+    */
 
     pub fn solve(&mut self, filename: &str, iters: usize, mut eval: impl FnMut(&mut Self)) {
         if iters == 0 {
             return;
         }
-
-        const ITER_PRINT: usize = 100_000;
-        // aim for per 5 min
-        const ITER_SAVE: usize = 20_000_000;
-        // aim for per 5 min
-        const ITER_RESPONSE: usize = 5_000_000;
 
         std::fs::create_dir_all(filename).unwrap();
         println!(
@@ -564,7 +616,7 @@ impl Solver {
             for player in Player::ALL {
                 let board = Board::new();
                 let group_cache = self.groups.to_cache(&board);
-                self.mc_cfr(player, &board, Some(0), &group_cache, &mut rng);
+                self.mc_cfr(player, &board, 0, &group_cache, &mut rng);
                 self.discount_period = (self.nodes_touched / DISCOUNT_NODES_PER_PERIOD + 1) as u32;
             }
 
@@ -663,7 +715,7 @@ impl Solver {
                 Action::Raise(_) => 2,
             };
 
-            node = self.nodes[node].children[index].unwrap();
+            node = self.nodes[node].children[index];
         }
 
         let group = self

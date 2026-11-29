@@ -55,6 +55,16 @@ impl InferenceSolver {
 
         let nodes = solver.nodes.len();
         for node in solver.nodes.iter() {
+            if node.is_terminal() {
+                writer
+                    .write_all(as_bytes(&InferenceNode {
+                        children: [usize::MAX; MAX_ACTIONS],
+                        policy_start: usize::MAX,
+                    }))
+                    .unwrap();
+                continue;
+            }
+
             let policy_start =
                 nodes * size_of::<InferenceNode>() + node.policy_offset * size_of::<Policy>();
 
@@ -62,7 +72,7 @@ impl InferenceSolver {
                 children: node
                     .children
                     .iter()
-                    .map(|c| c.unwrap_or(usize::MAX))
+                    .cloned()
                     .collect::<Vec<usize>>()
                     .try_into()
                     .unwrap(),

@@ -130,7 +130,7 @@ impl ToString for Street {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Player {
     BB,
     SB,
@@ -212,7 +212,7 @@ impl CardState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Action {
     Fold,
     Call,
@@ -454,6 +454,10 @@ impl Board {
                 self.stm = !self.stm;
             }
         }
+    }
+
+    pub fn expert_showdown(&self) -> Option<Player> {
+        self.showdown
     }
 
     pub fn outcome(&self) -> Outcome {

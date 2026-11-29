@@ -25,7 +25,8 @@ A limit texas hold'em solver.
 # generate and visualize groups in ./data
 ./generate/equity.sh
 
-# cfr for version, output is in ./data/checkpoint/11_05 using 2 reference engine
+# cfr for version, output is in ./data/checkpoint/11_05 using 2 reference engine,
+# skip the third arg if no reference engine
 ./generate/solve.sh 11_05 ./builds/2/thinkingpat:./builds/2/inference.bin
 
 # productionalize binary in ./builds/2/thinkingpat
