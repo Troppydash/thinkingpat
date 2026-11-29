@@ -404,7 +404,7 @@ impl Versioned<FlopGroupVersions> for FlopGroup {
         );
 
         let rng = &mut rand::rng();
-        let equity: texture::Flop = try_load(&texture::TextureFlopVersions::V1, path);
+        let equity: texture::Flop = try_load(&texture::TextureFlopVersions::V2, path);
         let index = SuitIndex::new(2, 3);
 
         let samples = 1_000_000;
@@ -504,7 +504,7 @@ impl Versioned<TurnGroupVersions> for TurnGroup {
         );
 
         let rng = &mut rand::rng();
-        let equity: texture::Turn = try_load(&texture::TextureTurnVersions::V1, path);
+        let equity: texture::Turn = try_load(&texture::TextureTurnVersions::V2, path);
         let index = SuitIndex::new(2, 4);
 
         let samples = 1_000_000;
@@ -597,7 +597,7 @@ impl Versioned<RiverGroupVersions> for RiverGroup {
         assert_matches!(version, RiverGroupVersions::V6River);
 
         let rng = &mut rand::rng();
-        let equity: texture::River = try_load(&texture::TextureRiverVersions::V1, path);
+        let equity: texture::River = try_load(&texture::TextureRiverVersions::V2, path);
         let index = SuitIndex::new(2, 5);
 
         let samples = 1_000_000;

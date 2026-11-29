@@ -59,4 +59,10 @@ impl Bot for Equity {
 
         board.get_actions()[best_i]
     }
+
+    fn name(&self) -> String {
+        "equity".to_string()
+    }
+
+    fn newgame(&mut self) {}
 }

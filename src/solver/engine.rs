@@ -13,7 +13,7 @@ use rand::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    arena::ui::SolverProgram,
+    bot::bot::Bot,
     game::board::{
         Action, Board, CardState,
         Outcome::{self},
@@ -716,6 +716,7 @@ impl Solver {
             };
 
             node = self.nodes[node].children[index];
+            assert!(!self.nodes[node].is_terminal());
         }
 
         let group = self
@@ -726,7 +727,7 @@ impl Solver {
     }
 }
 
-impl SolverProgram for &mut Solver {
+impl Bot for &mut Solver {
     fn name(&self) -> String {
         "train".to_string()
     }

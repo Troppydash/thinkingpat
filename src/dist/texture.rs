@@ -96,12 +96,12 @@ pub struct River {
     values: Vec<u16>,
 }
 
-versions!(TextureRiverVersions, V1);
+versions!(TextureRiverVersions, V2);
 
 impl Versioned<TextureRiverVersions> for River {
     /// Estimated to take C(52, 5) * C(47, 2) = 2.8e9
     fn build(version: &TextureRiverVersions, _path: &str) -> Self {
-        assert!(*version == TextureRiverVersions::V1);
+        assert!(*version == TextureRiverVersions::V2);
 
         let community_cards = Street::River.visible_community();
         let full_index = SuitIndex::new(2, community_cards);
@@ -146,12 +146,12 @@ pub struct Turn {
     values: Vec<[u8; BINS]>,
 }
 
-versions!(TextureTurnVersions, V1);
+versions!(TextureTurnVersions, V2);
 
 impl Versioned<TextureTurnVersions> for Turn {
     /// Estimated C(52, 4) * C(48, 1) * C(47, 2) = 14e9
     fn build(version: &TextureTurnVersions, _path: &str) -> Self {
-        assert!(*version == TextureTurnVersions::V1);
+        assert!(*version == TextureTurnVersions::V2);
 
         let community_cards = Street::Turn.visible_community();
         let full_index = SuitIndex::new(2, community_cards);
@@ -206,12 +206,12 @@ pub struct Flop {
     values: Vec<[u16; BINS]>,
 }
 
-versions!(TextureFlopVersions, V1);
+versions!(TextureFlopVersions, V2);
 
 impl Versioned<TextureFlopVersions> for Flop {
     /// Estimated C(52, 3) * C(49, 2) * C(47, 2) = 28e9
     fn build(version: &TextureFlopVersions, _path: &str) -> Self {
-        assert!(*version == TextureFlopVersions::V1);
+        assert!(*version == TextureFlopVersions::V2);
 
         let community_cards = Street::Flop.visible_community();
         let full_index = SuitIndex::new(2, community_cards);

@@ -6,14 +6,9 @@ use std::{
 
 use crate::{
     arena::pairwise::PairwiseStats,
+    bot::bot::Bot,
     game::board::{Action, Board, Outcome, Player},
 };
-
-pub trait SolverProgram {
-    fn name(&self) -> String;
-    fn newgame(&mut self);
-    fn play(&mut self, board: &Board, history: &[Action]) -> Action;
-}
 
 pub struct BinaryProgram {
     name: String,
@@ -78,7 +73,7 @@ impl BinaryProgram {
     }
 }
 
-impl SolverProgram for &mut BinaryProgram {
+impl Bot for &mut BinaryProgram {
     fn name(&self) -> String {
         (**self).name()
     }
@@ -92,7 +87,7 @@ impl SolverProgram for &mut BinaryProgram {
     }
 }
 
-impl SolverProgram for BinaryProgram {
+impl Bot for BinaryProgram {
     fn newgame(&mut self) {
         self.send("play newgame");
     }
@@ -127,7 +122,7 @@ impl SolverProgram for BinaryProgram {
     }
 }
 
-type Programs<'a> = Vec<Box<dyn SolverProgram + 'a>>;
+type Programs<'a> = Vec<Box<dyn Bot + 'a>>;
 
 pub struct ProgramArena<'a> {
     programs: Programs<'a>,

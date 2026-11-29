@@ -3,9 +3,11 @@ use std::{
     io::{BufWriter, Write},
 };
 
+use rand::distr::{Distribution, weighted::WeightedIndex};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    bot::bot::Bot,
     game::board::{Action, Board},
     solver::{
         engine::{Actions, MAX_ACTIONS, Solver, as_bytes},
@@ -105,6 +107,7 @@ impl InferenceSolver {
 
             node = self.get_node(node).children[index];
             assert!(node != usize::MAX);
+            assert!(self.get_node(node).policy_start != usize::MAX);
         }
 
         let group = self
@@ -123,5 +126,22 @@ impl InferenceSolver {
             }
         }
         strategy
+    }
+}
+
+impl Bot for InferenceSolver {
+    fn name(&self) -> String {
+        "inference".to_string()
+    }
+
+    fn newgame(&mut self) {}
+
+    fn play(&mut self, board: &Board, history: &[Action]) -> Action {
+        let actions = board.get_actions();
+        let strategy = self.lookup(board, history);
+        let i = WeightedIndex::new(&strategy[..actions.len()])
+            .unwrap()
+            .sample(&mut rand::rng());
+        actions[i]
     }
 }

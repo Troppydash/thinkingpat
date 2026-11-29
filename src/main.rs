@@ -1,26 +1,17 @@
 #![cfg_attr(target_arch = "aarch64", feature(stdarch_aarch64_prefetch))]
 #![feature(step_trait)]
 
-use core::panic;
 use std::str::FromStr;
 
 use rustyline::DefaultEditor;
 
 use crate::{
-    arena::{
-        simple::Arena,
-        ui::{BinaryProgram, ProgramArena, SolverProgram},
-    },
-    bot::{
-        bot::Bot,
-        cfr::{Cfr, CfrSolver},
-        random::Random,
-    },
+    arena::ui::{BinaryProgram, ProgramArena},
+    bot::{bot::Bot, equity::Equity},
     game::{
         board::{Action, Board, Player, Street},
         card::{Card, CardSet},
     },
-    group::equity::to_pdf,
     solver::{
         engine::Solver,
         group::{EngineGroups, EngineGroupsVersions},
@@ -83,9 +74,14 @@ fn cfr_solve(filename: &str, path: &str, reference: Option<(&str, &str)>, iters:
     let groups = try_load(&LATEST, path);
     let mut solver = Solver::new(groups);
     solver.solve(filename, iters, |solver| match &mut reference_program {
-        None => println!("warn skipping eval"),
+        None => {
+            println!("warn eval via equity bot");
+            let engines: Vec<Box<dyn Bot>> = vec![Box::new(solver), Box::new(Equity)];
+            let mut arena = ProgramArena::new(engines);
+            arena.play(10000);
+        }
         Some(reference_program) => {
-            let engines: Vec<Box<dyn SolverProgram>> =
+            let engines: Vec<Box<dyn Bot>> =
                 vec![Box::new(solver), Box::new(reference_program)];
             let mut arena = ProgramArena::new(engines);
             arena.play(10000);
@@ -93,24 +89,8 @@ fn cfr_solve(filename: &str, path: &str, reference: Option<(&str, &str)>, iters:
     });
 }
 
-fn test_random(filename: &str, path: &str, iters: usize) {
-    let groups = try_load(&LATEST, path);
-    let solver = Solver::load(filename, groups);
-    let cfr = Cfr::new(CfrSolver::Train(solver));
-    let mut arena = Arena::new([Box::new(cfr), Box::new(Random)]);
-    arena.play(iters);
-}
-
-fn test_equity(filename: &str, path: &str, iters: usize) {
-    let groups = try_load(&LATEST, path);
-    let solver = Solver::load(filename, groups);
-    let cfr = Cfr::new(CfrSolver::Train(solver));
-    let mut arena = Arena::new([Box::new(cfr), Box::new(bot::equity::Equity)]);
-    arena.play(iters);
-}
-
 fn ui(args: Vec<String>) {
-    let mut engine: Option<Cfr> = None;
+    let mut engine: Option<InferenceSolver> = None;
 
     let mut process_line = |line: &String| -> bool {
         let parts: Vec<_> = line.split_whitespace().collect();
@@ -162,25 +142,6 @@ fn ui(args: Vec<String>) {
                     println!("warn unknown cfr command {}", parts[0]);
                 }
             },
-            "test" => match parts[0] {
-                "random" => {
-                    let path = parts[1];
-                    let filename = parts[2];
-                    let iters: usize = parts[3].parse().unwrap();
-
-                    test_random(filename, path, iters);
-                }
-                "equity" => {
-                    let path = parts[1];
-                    let filename = parts[2];
-                    let iters: usize = parts[3].parse().unwrap();
-
-                    test_equity(filename, path, iters);
-                }
-                _ => {
-                    panic!("");
-                }
-            },
             "play" => match parts[0] {
                 "load" => {
                     std::mem::drop(engine.take());
@@ -191,7 +152,7 @@ fn ui(args: Vec<String>) {
                     println!("info loading {} with {}", filename, path);
                     let groups = try_load(&LATEST, path);
                     let solver = InferenceSolver::load(filename, groups);
-                    engine = Some(Cfr::new(CfrSolver::Inference(solver)));
+                    engine = Some(solver);
                     println!("info done");
                 }
                 "newgame" => {}
@@ -252,14 +213,14 @@ fn ui(args: Vec<String>) {
                 let path = parts[0];
                 let iters: usize = parts[1].parse().unwrap();
 
-                let engines: Vec<Box<dyn SolverProgram>> = parts[2..]
+                let engines: Vec<Box<dyn Bot>> = parts[2..]
                     .iter()
                     .map(|&joined| {
                         let [binary, filename] =
                             joined.split(":").collect::<Vec<&str>>().try_into().unwrap();
                         let mut program = Box::new(BinaryProgram::new(binary));
                         program.load(path, filename);
-                        program as Box<dyn SolverProgram>
+                        program as Box<dyn Bot>
                     })
                     .collect();
 

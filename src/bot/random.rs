@@ -13,6 +13,12 @@ impl Bot for Random {
         let actions = board.get_actions();
         actions[rng.random_range(0..actions.len())]
     }
+
+    fn name(&self) -> String {
+        "random".to_string()
+    }
+
+    fn newgame(&mut self) {}
 }
 
 pub struct Caller;
@@ -22,6 +28,12 @@ impl Bot for Caller {
         let actions = board.get_actions();
         actions[1]
     }
+
+    fn name(&self) -> String {
+        "caller".to_string()
+    }
+
+    fn newgame(&mut self) {}
 }
 
 pub struct Raiser;
@@ -31,4 +43,10 @@ impl Bot for Raiser {
         let actions = board.get_actions();
         actions[if actions.len() == 3 { 2 } else { 1 }]
     }
+
+    fn name(&self) -> String {
+        "raiser".to_string()
+    }
+
+    fn newgame(&mut self) {}
 }
