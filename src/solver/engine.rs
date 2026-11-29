@@ -55,11 +55,10 @@ impl InfosetData {
         if previous != period {
             // Product of k/(k+1) over skipped boundaries telescopes.
             let factor = previous as f64 / period as f64;
-            for x in self
-                .regret_sum
-                .iter_mut()
-                .chain(self.strategy_sum.iter_mut())
-            {
+            for x in &mut self.regret_sum {
+                *x = (*x as f64 * factor) as f32;
+            }
+            for x in &mut self.strategy_sum {
                 *x = (*x as f64 * factor) as f32;
             }
         }
@@ -286,8 +285,8 @@ impl Solver {
             #[cfg(target_arch = "aarch64")]
             {
                 unsafe {
-                    use core::arch::aarch64::{_PREFETCH_LOCALITY0, _PREFETCH_WRITE, _prefetch};
-                    _prefetch::<_PREFETCH_WRITE, _PREFETCH_LOCALITY0>(
+                    use core::arch::aarch64::{_PREFETCH_LOCALITY3, _PREFETCH_WRITE, _prefetch};
+                    _prefetch::<_PREFETCH_WRITE, _PREFETCH_LOCALITY3>(
                         self.policies.as_ptr().add(policy_offset) as *const i8,
                     );
                 }
@@ -346,10 +345,13 @@ impl Solver {
             }
         } else {
             let mut counterfactual_value = [0.0_f64; MAX_ACTIONS];
+           
+            for i in 0..actions {
+                self.prefetch(self.nodes[node_index].children[i], group_cache);
+            }
+
             for i in 0..actions {
                 let child_node = self.nodes[node_index].children[i];
-                self.prefetch(child_node, group_cache);
-
                 counterfactual_value[i] =
                     self.mc_cfr(responder, base_board, child_node, group_cache, rng);
             }

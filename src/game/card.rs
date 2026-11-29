@@ -244,8 +244,7 @@ impl CardSet {
     /// Gather this suit's interleaved bits into a 13-bit rank mask.
     #[inline]
     pub fn suit_ranks(self, suit: Suit) -> u16 {
-        let mask = 0x0001_1111_1111_1111u64 << suit as u32;
-        bits::pext(self.0, mask) as u16
+        bits::pext_stride4(self.0, suit as u32)
     }
 
     #[inline]

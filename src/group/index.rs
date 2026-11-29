@@ -85,7 +85,7 @@ struct PatternData {
 // For a specific suit, index (hand, community)
 fn index_suit(hand: u16, community: u16) -> usize {
     // note the subset for community always excludes hand, so we are free to exclude them
-    let compressed = bits::pext(community as u64, !hand as u64) as u16;
+    let compressed = bits::pext_holes13(community, hand);
     cns(hand) + choose(Rank::COUNT as u64, hand.count_ones() as u64) as usize * cns(compressed)
 }
 
@@ -100,8 +100,7 @@ fn unindex_suit(index: usize, hand_count: usize, community_count: usize) -> (u16
     );
 
     // decompress
-    let available = ((1u64 << Rank::COUNT) - 1) & !(hand_ranks as u64);
-    let community_ranks = bits::pdep(compressed as u64, available) as u16;
+    let community_ranks = bits::pdep_holes13(compressed, hand_ranks);
 
     (hand_ranks, community_ranks)
 }
@@ -228,9 +227,9 @@ impl SuitIndex {
                     unindex_suit(value, hand_count, community_count);
 
                 // write suit
-                let suit_mask = (0x1111_1111_1111_1111 & CardSet::FULL.0) << (start + position);
-                hand.0 |= bits::pdep(hand_ranks as u64, suit_mask);
-                community.0 |= bits::pdep(community_ranks as u64, suit_mask);
+                let shift = (start + position) as u32;
+                hand.0 |= bits::pdep_stride4(hand_ranks, shift);
+                community.0 |= bits::pdep_stride4(community_ranks, shift);
             }
             start = end;
         }
