@@ -11,6 +11,7 @@ use crate::{
             RiverGroup, RiverGroupVersions, TurnGroup, TurnGroupVersions, UnitGroup,
         },
         group::Group,
+        index::SuitIndex,
     },
     ver::{Versioned, try_load},
     versions,
@@ -32,6 +33,7 @@ impl EngineGroupCache {
 pub struct EngineGroups {
     /// groups[street][by_street_radix]
     groups: [Vec<Box<dyn Group>>; Street::COUNT],
+    suit_indices: [SuitIndex; Street::COUNT],
 }
 
 fn mixed_radix(sizes: &[usize], values: &[usize]) -> usize {
@@ -97,7 +99,11 @@ impl Versioned<EngineGroupsVersions> for EngineGroups {
             }
         });
 
-        Self { groups }
+        let suit_indices = Street::ALL.map(|street| SuitIndex::new(2, street.visible_community()));
+        Self {
+            groups,
+            suit_indices,
+        }
     }
 
     fn to_bytes(&self) -> Vec<u8> {
@@ -130,18 +136,26 @@ impl EngineGroups {
             .collect();
 
         for player in Player::ALL {
-            for street in Street::ALL {
-                let hand = cards.hands[player as usize];
+            let hand = cards.hands[player as usize];
+            let indices = Street::ALL.map(|substreet| {
+                self.suit_indices[substreet as usize].map(hand, communities[substreet as usize])
+            });
 
+            for street in Street::ALL {
                 let group_sizes: ArrayVec<usize, { Street::COUNT }> = self.groups[street as usize]
                     .iter()
                     .map(|g| g.size())
                     .collect();
+
                 let groups: ArrayVec<usize, { Street::COUNT }> = Street::ALL
                     .into_iter()
                     .zip(self.groups[street as usize].iter())
-                    .map(|(substreet, g)| g.map(hand, communities[substreet as usize]))
+                    .map(|(substreet, g)| {
+                        g.from_index(indices[substreet as usize])
+                            .unwrap_or_else(|| g.map(hand, communities[substreet as usize]))
+                    })
                     .collect();
+
                 let group = mixed_radix(&group_sizes, &groups);
                 group_cache[player as usize][street as usize] = group;
             }

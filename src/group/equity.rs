@@ -281,6 +281,10 @@ impl Group for PreflopExactGroup {
         self.index.map(hand, community)
     }
 
+    fn from_index(&self, index: usize) -> Option<usize> {
+        Some(index)
+    }
+
     fn size(&self) -> usize {
         self.index.size()
     }
@@ -377,6 +381,10 @@ impl Versioned<PreflopGroupVersions> for PreflopGroup {
 impl Group for PreflopGroup {
     fn map(&self, hand: CardSet, community: CardSet) -> usize {
         self.cards_to_groups[self.index.map(hand, community)] as usize
+    }
+
+    fn from_index(&self, index: usize) -> Option<usize> {
+        Some(self.cards_to_groups[index] as usize)
     }
 
     fn size(&self) -> usize {
@@ -479,6 +487,10 @@ impl Group for FlopGroup {
         self.cards_to_groups[self.index.map(hand, community)] as usize
     }
 
+    fn from_index(&self, index: usize) -> Option<usize> {
+        Some(self.cards_to_groups[index] as usize)
+    }
+
     fn size(&self) -> usize {
         self.size
     }
@@ -575,6 +587,10 @@ impl Group for TurnGroup {
         self.cards_to_groups[self.index.map(hand, community)] as usize
     }
 
+    fn from_index(&self, index: usize) -> Option<usize> {
+        Some(self.cards_to_groups[index] as usize)
+    }
+
     fn size(&self) -> usize {
         self.size
     }
@@ -656,6 +672,10 @@ impl Versioned<RiverGroupVersions> for RiverGroup {
 impl Group for RiverGroup {
     fn map(&self, hand: CardSet, community: CardSet) -> usize {
         self.cards_to_groups[self.index.map(hand, community)] as usize
+    }
+
+    fn from_index(&self, index: usize) -> Option<usize> {
+        Some(self.cards_to_groups[index] as usize)
     }
 
     fn size(&self) -> usize {
