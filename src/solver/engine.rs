@@ -35,9 +35,6 @@ const DISCOUNT_NODES_PER_PERIOD: u64 = 20_000_000;
 pub const MAX_ACTIONS: usize = 3;
 pub type Actions = [f32; MAX_ACTIONS];
 
-type Belief = Vec<(Board, f64)>;
-type Response = FxHashMap<(usize, usize), usize>;
-
 pub fn as_bytes<T: Copy>(v: &T) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v as *const T as *const u8, size_of::<T>()) }
 }
@@ -93,7 +90,7 @@ fn sample_strategy(strategy: &Actions, actions: usize, rng: &mut impl Rng) -> us
         }
     }
 
-    return actions - 1;
+    actions - 1
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, PartialOrd)]
@@ -124,7 +121,6 @@ impl BettingNode {
 }
 
 pub struct Solver {
-    // TODO: this can be reordered for perf
     pub(crate) nodes: Vec<BettingNode>,
     pub(crate) policies: Vec<InfosetData>,
     groups: EngineGroups,
@@ -150,21 +146,6 @@ impl Solver {
         let groups = self.groups.size();
 
         nodes * size_of::<BettingNode>() + nodes * groups * size_of::<InfosetData>() / 2
-    }
-
-    fn make_group_caches(&self, boards: &[Board]) -> FxHashMap<CardState, EngineGroupCache> {
-        let mut output: FxHashMap<CardState, EngineGroupCache> = FxHashMap::default();
-
-        for board in boards.iter() {
-            if output.contains_key(&board.card_state_full()) {
-                continue;
-            }
-
-            let groups = self.groups.to_cache(board);
-            output.insert(board.card_state_full(), groups);
-        }
-
-        output
     }
 
     fn traverse(
@@ -357,7 +338,7 @@ impl Solver {
         if stm != responder {
             let sampled = sample_strategy(&strategy, actions, rng);
             let child_node = self.nodes[node_index].children[sampled];
-            value = self.mc_cfr(responder, &base_board, child_node, group_cache, rng);
+            value = self.mc_cfr(responder, base_board, child_node, group_cache, rng);
 
             let data = self.policy_mut(node_index, group);
             for i in 0..actions {
@@ -370,7 +351,7 @@ impl Solver {
                 self.prefetch(child_node, group_cache);
 
                 counterfactual_value[i] =
-                    self.mc_cfr(responder, &base_board, child_node, group_cache, rng);
+                    self.mc_cfr(responder, base_board, child_node, group_cache, rng);
             }
 
             value = counterfactual_value
@@ -386,198 +367,8 @@ impl Solver {
             }
         }
 
-        return value;
+        value
     }
-
-    /*
-    fn build_response(
-        &self,
-        responder: Player,
-        belief: Belief,
-        node: Option<usize>,
-        group_caches: &FxHashMap<CardState, EngineGroupCache>,
-        response: &mut Response,
-    ) -> f64 {
-        let board = &belief[0].0;
-        if let Outcome::Winnings(_) = board.outcome() {
-            return belief
-                .iter()
-                .map(|(board, weight)| {
-                    let Outcome::Winnings(winnings) = board.outcome() else {
-                        panic!("best-response deals must share a public betting history");
-                    };
-                    weight * winnings[responder as usize] as f64
-                })
-                .sum();
-        }
-
-        let actions = board.get_actions();
-        let stm = board.stm();
-        assert!(
-            belief.iter().all(|(other, _)| {
-                other.outcome() == Outcome::Ongoing
-                    && other.street() == board.street()
-                    && other.stm() == stm
-                    && other.get_actions() == actions
-            }),
-            "best-response deals must share a public betting history"
-        );
-
-        let mut infosets: FxHashMap<usize, Belief> = FxHashMap::default();
-        for (board, weight) in belief {
-            let group = group_caches[&board.card_state_full()].get(board.stm(), board.street());
-
-            infosets.entry(group).or_default().push((board, weight));
-        }
-
-        let node = node.unwrap();
-
-        if stm == responder {
-            infosets
-                .into_iter()
-                .map(|(group, states)| {
-                    let mut total = f64::NEG_INFINITY;
-                    let mut best = 0;
-                    for (i, action) in actions.iter().enumerate() {
-                        let children = states
-                            .iter()
-                            .map(|(board, weight)| {
-                                let mut child = board.clone();
-                                child.play(*action);
-                                (child, *weight)
-                            })
-                            .collect();
-
-                        let child_node = self.nodes[node].children[i];
-                        let value = self.build_response(
-                            responder,
-                            children,
-                            child_node,
-                            group_caches,
-                            response,
-                        );
-
-                        if value > total {
-                            total = value;
-                            best = i;
-                        }
-                    }
-
-                    response.insert((node, group), best);
-                    total
-                })
-                .sum()
-        } else {
-            let mut children: [Belief; MAX_ACTIONS] = [const { vec![] }; MAX_ACTIONS];
-            for (group, states) in infosets {
-                let strategy = self.average_strategy(&self.policy(node, group), actions.len());
-                for (board, weight) in states.iter() {
-                    for (i, action) in actions.iter().enumerate() {
-                        let child_weight = weight * strategy[i] as f64;
-                        if child_weight > 0.0 {
-                            let mut child = board.clone();
-                            child.play(*action);
-                            children[i].push((child, child_weight));
-                        }
-                    }
-                }
-            }
-
-            let mut total = 0.0;
-            for (i, states) in children.into_iter().enumerate() {
-                if states.is_empty() {
-                    continue;
-                }
-                let child_node = self.nodes[node].children[i];
-                total += self.build_response(responder, states, child_node, group_caches, response);
-            }
-            total
-        }
-    }
-
-    fn response_value(
-        &self,
-        responder: Player,
-        mut board: Board,
-        group_cache: &EngineGroupCache,
-        response: &Response,
-        rng: &mut impl Rng,
-    ) -> f64 {
-        let mut node = Some(0);
-        loop {
-            if let Outcome::Winnings(winnings) = board.outcome() {
-                return winnings[responder as usize] as f64;
-            }
-
-            let node_id = node.unwrap();
-            let actions = board.get_actions();
-            let group = group_cache.get(board.stm(), board.street());
-            let best = if board.stm() == responder {
-                response.get(&(node_id, group))
-            } else {
-                None
-            };
-            let sampled = if let Some(&best) = best {
-                best
-            } else {
-                let strategy = self.average_strategy(&self.policy(node_id, group), actions.len());
-                sample_strategy(&strategy, actions.len(), rng)
-            };
-
-            board.play(actions[sampled]);
-            node = self.nodes[node_id].children[sampled];
-        }
-    }
-
-    fn response_strength(&self, iters: usize) -> (f64, f64) {
-        let boards: Vec<_> = (0..iters).map(|_| Board::new()).collect();
-        let group_board_caches = self.make_group_caches(&boards);
-        let responses = Player::ALL.map(|responder| {
-            let mut response = Response::default();
-            let belief = boards
-                .iter()
-                .map(|board| (board.clone(), 1.0 / iters as f64))
-                .collect();
-            self.build_response(
-                responder,
-                belief,
-                Some(0),
-                &group_board_caches,
-                &mut response,
-            );
-            response
-        });
-
-        let mut rng = rand::rngs::SmallRng::seed_from_u64(42);
-        let mut mean = 0.0;
-        let mut m2 = 0.0;
-        for iter in 0..iters {
-            let board = Board::new();
-            let group_cache = self.groups.to_cache(&board);
-            let value = Player::ALL
-                .into_iter()
-                .map(|responder| {
-                    self.response_value(
-                        responder,
-                        board.clone(),
-                        &group_cache,
-                        &responses[responder as usize],
-                        &mut rng,
-                    )
-                })
-                .sum::<f64>()
-                / 2.0;
-
-            let n = (iter + 1) as f64;
-            let delta = value - mean;
-            mean += delta / n;
-            m2 += delta * (value - mean);
-        }
-
-        let variance = m2 / (iters - 1).max(1) as f64;
-        (mean, 1.96 * (variance / iters as f64).sqrt())
-    }
-    */
 
     pub fn solve(&mut self, filename: &str, iters: usize, mut eval: impl FnMut(&mut Self)) {
         if iters == 0 {
@@ -627,10 +418,6 @@ impl Solver {
             if self.iters % ITER_RESPONSE == 0 {
                 eval(self);
             }
-            // if self.iters % ITER_RESPONSE == 0 {
-            //     let (mean, error) = self.response_strength(100000);
-            //     println!("info cfr response_strength {mean:.5} +- {error:.5} sb");
-            // }
         }
     }
 
@@ -723,7 +510,7 @@ impl Solver {
             .groups
             .get(board.stm(), board.street(), &board.card_state_full());
 
-        self.average_strategy(&self.policy(node, group), board.get_actions().len())
+        self.average_strategy(self.policy(node, group), board.get_actions().len())
     }
 }
 

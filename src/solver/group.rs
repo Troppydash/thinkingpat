@@ -16,6 +16,8 @@ use crate::{
     versions,
 };
 
+use std::assert_matches;
+
 pub struct EngineGroupCache {
     /// Per board cache[side][street] = group
     cache: [[usize; Street::COUNT]; Player::COUNT],
@@ -43,59 +45,59 @@ versions!(EngineGroupsVersions, V6);
 
 impl Versioned<EngineGroupsVersions> for EngineGroups {
     fn build(version: &EngineGroupsVersions, path: &str) -> Self {
-        match *version {
-            EngineGroupsVersions::V6 => Self {
-                groups: Street::ALL.map(|street| -> Vec<Box<dyn Group>> {
-                    match street {
-                        Street::Preflop => {
-                            vec![Box::new(PreflopExactGroup::new())]
-                        }
-                        Street::Flop => {
-                            vec![
-                                Box::new(try_load::<PreflopGroupVersions, PreflopGroup>(
-                                    &PreflopGroupVersions::V6Flop,
-                                    path,
-                                )),
-                                Box::new(try_load::<FlopGroupVersions, FlopGroup>(
-                                    &FlopGroupVersions::V6Flop,
-                                    path,
-                                )),
-                            ]
-                        }
-                        Street::Turn => {
-                            vec![
-                                Box::new(UnitGroup),
-                                Box::new(try_load::<FlopGroupVersions, FlopGroup>(
-                                    &FlopGroupVersions::V6Turn,
-                                    path,
-                                )),
-                                Box::new(try_load::<TurnGroupVersions, TurnGroup>(
-                                    &TurnGroupVersions::V6Turn,
-                                    path,
-                                )),
-                            ]
-                        }
-                        Street::River => {
-                            vec![
-                                Box::new(UnitGroup),
-                                Box::new(try_load::<FlopGroupVersions, FlopGroup>(
-                                    &FlopGroupVersions::V6River,
-                                    path,
-                                )),
-                                Box::new(try_load::<TurnGroupVersions, TurnGroup>(
-                                    &TurnGroupVersions::V6River,
-                                    path,
-                                )),
-                                Box::new(try_load::<RiverGroupVersions, RiverGroup>(
-                                    &RiverGroupVersions::V6River,
-                                    path,
-                                )),
-                            ]
-                        }
-                    }
-                }),
-            },
-        }
+        assert_matches!(*version, EngineGroupsVersions::V6);
+
+        let groups = Street::ALL.map(|street| -> Vec<Box<dyn Group>> {
+            match street {
+                Street::Preflop => {
+                    vec![Box::new(PreflopExactGroup::new())]
+                }
+                Street::Flop => {
+                    vec![
+                        Box::new(try_load::<PreflopGroupVersions, PreflopGroup>(
+                            &PreflopGroupVersions::V6Flop,
+                            path,
+                        )),
+                        Box::new(try_load::<FlopGroupVersions, FlopGroup>(
+                            &FlopGroupVersions::V6Flop,
+                            path,
+                        )),
+                    ]
+                }
+                Street::Turn => {
+                    vec![
+                        Box::new(UnitGroup),
+                        Box::new(try_load::<FlopGroupVersions, FlopGroup>(
+                            &FlopGroupVersions::V6Turn,
+                            path,
+                        )),
+                        Box::new(try_load::<TurnGroupVersions, TurnGroup>(
+                            &TurnGroupVersions::V6Turn,
+                            path,
+                        )),
+                    ]
+                }
+                Street::River => {
+                    vec![
+                        Box::new(UnitGroup),
+                        Box::new(try_load::<FlopGroupVersions, FlopGroup>(
+                            &FlopGroupVersions::V6River,
+                            path,
+                        )),
+                        Box::new(try_load::<TurnGroupVersions, TurnGroup>(
+                            &TurnGroupVersions::V6River,
+                            path,
+                        )),
+                        Box::new(try_load::<RiverGroupVersions, RiverGroup>(
+                            &RiverGroupVersions::V6River,
+                            path,
+                        )),
+                    ]
+                }
+            }
+        });
+
+        Self { groups }
     }
 
     fn to_bytes(&self) -> Vec<u8> {

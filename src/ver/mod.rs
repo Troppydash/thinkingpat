@@ -8,12 +8,12 @@ macro_rules! versions {
             $($version,)*
         }
 
+        // TODO: we should use another method instead
         impl ToString for $name {
             fn to_string(&self) -> String {
                 match *self {
                     $(
                         $name::$version => format!("{}/{}", stringify!($name), stringify!($version)),
-
                     )*
                 }
             }
@@ -35,7 +35,7 @@ fn get_path<V: ToString, T: Versioned<V>>(version: &V, path: &str) -> PathBuf {
 }
 
 pub fn try_load<V: ToString, T: Versioned<V>>(version: &V, path: &str) -> T {
-    let direct_path = get_path::<V, T>(&version, path);
+    let direct_path = get_path::<V, T>(version, path);
 
     let env_ignore_cache = match env::var("VER_IGNORE_CACHE") {
         Err(_) => false,
@@ -51,7 +51,7 @@ pub fn try_load<V: ToString, T: Versioned<V>>(version: &V, path: &str) -> T {
         println!("info ver creating {:?} {}", parent, version.to_string());
         fs::create_dir_all(parent).unwrap();
     }
-    let t = T::build(&version, &path);
+    let t = T::build(version, path);
     if should_cache {
         fs::write(&direct_path, t.to_bytes()).unwrap();
     }
@@ -59,7 +59,7 @@ pub fn try_load<V: ToString, T: Versioned<V>>(version: &V, path: &str) -> T {
 }
 
 pub fn load<V: ToString, T: Versioned<V>>(version: &V, path: &str) -> T {
-    T::build(&version, &path)
+    T::build(version, path)
 }
 
 #[allow(dead_code)]

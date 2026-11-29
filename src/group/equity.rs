@@ -97,7 +97,7 @@ fn emeans<const BINS: usize>(
 
     let mut centroids: Vec<[f32; BINS]> = rand::seq::index::sample(rng, n, k)
         .into_iter()
-        .map(|i| points[i].clone())
+        .map(|i| points[i])
         .collect();
 
     // ema state, (S, N)
@@ -193,7 +193,7 @@ fn emeans<const BINS: usize>(
 
             let parent = parents.sample(rng);
 
-            let mut child = centroids[parent].clone();
+            let mut child = centroids[parent];
             for d in 0..BINS {
                 child[d] += rng.random_range(-1e-3..1e-3);
             }

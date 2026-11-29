@@ -12,7 +12,7 @@ impl<const BINS: usize> Linear<BINS> {
     }
 
     pub fn store(&mut self, key: u64, x: &[f32; BINS]) {
-        self.data.push((key, x.clone()));
+        self.data.push((key, *x));
     }
 
     pub fn query(&self, x: &[f32]) -> (u64, f32) {
@@ -49,7 +49,7 @@ impl Bsearch {
     }
 
     pub fn store(&mut self, key: u64, x: f32) {
-        self.data.push((key, x.clone()));
+        self.data.push((key, x));
         self.data.sort_by(|a, b| a.1.total_cmp(&b.1));
     }
 

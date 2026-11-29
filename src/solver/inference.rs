@@ -71,13 +71,7 @@ impl InferenceSolver {
                 nodes * size_of::<InferenceNode>() + node.policy_offset * size_of::<Policy>();
 
             let inference_node = InferenceNode {
-                children: node
-                    .children
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<usize>>()
-                    .try_into()
-                    .unwrap(),
+                children: node.children.to_vec().try_into().unwrap(),
                 policy_start,
             };
 

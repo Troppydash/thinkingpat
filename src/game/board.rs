@@ -27,18 +27,15 @@ where
     output
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
+#[derive(
+    Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash,
+)]
 pub enum Street {
+    #[default]
     Preflop,
     Flop,
     Turn,
     River,
-}
-
-impl Default for Street {
-    fn default() -> Self {
-        Self::Preflop
-    }
 }
 
 impl Street {

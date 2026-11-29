@@ -7,7 +7,11 @@ use rustyline::DefaultEditor;
 
 use crate::{
     arena::ui::{BinaryProgram, ProgramArena},
-    bot::{bot::Bot, equity::Equity},
+    bot::{
+        bot::Bot,
+        equity::Equity,
+        random::{Raiser, Random},
+    },
     game::{
         board::{Action, Board, Player, Street},
         card::{Card, CardSet},
@@ -75,16 +79,26 @@ fn cfr_solve(filename: &str, path: &str, reference: Option<(&str, &str)>, iters:
     let mut solver = Solver::new(groups);
     solver.solve(filename, iters, |solver| match &mut reference_program {
         None => {
-            println!("warn eval via equity bot");
-            let engines: Vec<Box<dyn Bot>> = vec![Box::new(solver), Box::new(Equity)];
+            println!("warn no inference bot");
+            let engines: Vec<Box<dyn Bot>> = vec![
+                Box::new(solver),
+                Box::new(Equity),
+                Box::new(Random),
+                Box::new(Raiser),
+            ];
             let mut arena = ProgramArena::new(engines);
-            arena.play(10000);
+            arena.play(10000, false);
         }
         Some(reference_program) => {
-            let engines: Vec<Box<dyn Bot>> =
-                vec![Box::new(solver), Box::new(reference_program)];
+            let engines: Vec<Box<dyn Bot>> = vec![
+                Box::new(solver),
+                Box::new(reference_program),
+                Box::new(Equity),
+                Box::new(Random),
+                Box::new(Raiser),
+            ];
             let mut arena = ProgramArena::new(engines);
-            arena.play(10000);
+            arena.play(10000, false);
         }
     });
 }
@@ -225,7 +239,7 @@ fn ui(args: Vec<String>) {
                     .collect();
 
                 let mut arena = ProgramArena::new(engines);
-                arena.play(iters);
+                arena.play(iters, true);
             }
             _ => {
                 println!("warn unknown command {}", command);
