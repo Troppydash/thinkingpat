@@ -26,9 +26,34 @@ const fn choose_internal(n: u64, mut k: u64) -> u64 {
     out
 }
 
+#[inline(always)]
+const fn choose_k<const K: u64>(n: u64) -> u64 {
+    let mut out = 1;
+    let mut i = 0;
+    while i < K {
+        out = out * (n - i) / (i + 1);
+        i += 1;
+    }
+    out
+}
+
+#[inline(never)]
+const fn choose_large(n: u64, k: u64) -> u64 {
+    match k {
+        0 => 1,
+        1 => n,
+        2 => choose_k::<2>(n),
+        3 => choose_k::<3>(n),
+        4 => choose_k::<4>(n),
+        5 => choose_k::<5>(n),
+        6 => choose_k::<6>(n),
+        _ => choose_internal(n, k),
+    }
+}
+
 pub const fn choose(n: u64, k: u64) -> u64 {
-    const N: usize = Card::COUNT + 1;
-    const OUT: [[u64; N]; N] = {
+    const N: usize = 14;
+    static OUT: [[u64; N]; N] = {
         let mut out = [[0; N]; N];
         let mut i = 0;
         while i < N {
@@ -45,7 +70,7 @@ pub const fn choose(n: u64, k: u64) -> u64 {
     };
 
     if (n as usize) >= N || (k as usize) >= N {
-        choose_internal(n, k)
+        choose_large(n, k)
     } else {
         OUT[n as usize][k as usize]
     }
@@ -56,7 +81,7 @@ pub const fn choose_usize(n: usize, k: usize) -> usize {
 }
 
 // Combinatorial number system for a combination
-fn cns(mut mask: u16) -> usize {
+const fn cns_internal(mut mask: u16) -> usize {
     let mut value = 0;
     let mut k = mask.count_ones();
     while mask > 0 {
@@ -66,6 +91,23 @@ fn cns(mut mask: u16) -> usize {
         mask &= !(1 << c);
     }
     value
+}
+
+fn cns(mask: u16) -> usize {
+    const N: usize = 1 << 13;
+    static OUT: [usize; N] = {
+        let mut out = [0; N];
+        let mut i = 0;
+        while i < N {
+            out[i] = cns_internal(i as u16);
+            i += 1;
+        }
+
+        out
+    };
+
+    debug_assert!(mask < (N as u16));
+    OUT[mask as usize]
 }
 
 // decompose index into positions knowing the size upper and number of elements
@@ -385,6 +427,28 @@ impl Group for SuitIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choose_matches_multiplicative_loop() {
+        // Table region and the k >= table size fallback (including k > n).
+        for n in 0..14u64 {
+            for k in 0..=20u64 {
+                assert_eq!(choose(n, k), choose_internal(n, k), "C({n}, {k})");
+            }
+        }
+        // Every unrolled arm; C(299, 10) * 10 still fits in u64.
+        for n in 14..300u64 {
+            for k in 0..=10u64 {
+                assert_eq!(choose(n, k), choose_internal(n, k), "C({n}, {k})");
+            }
+        }
+        // Multiset radices reach tens of thousands with few suits.
+        for n in (300..40_000u64).step_by(37) {
+            for k in 0..=4u64 {
+                assert_eq!(choose(n, k), choose_internal(n, k), "C({n}, {k})");
+            }
+        }
+    }
 
     #[test]
     fn suit_index_size_reduction() {
