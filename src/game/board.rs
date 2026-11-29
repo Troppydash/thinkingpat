@@ -5,7 +5,7 @@ use std::{
 };
 
 use arrayvec::ArrayVec;
-use rand::rngs::ThreadRng;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::game::{
@@ -13,7 +13,7 @@ use crate::game::{
     showdown,
 };
 
-pub const PRESAMPLED_SIZE: usize = 2 + 2 + 5;
+const PRESAMPLED_SIZE: usize = 2 + 2 + 5;
 pub const CASH_IN_SB: i16 = 1000;
 pub const BB_IN_SB: i16 = 2;
 pub const MAX_RAISES_PER_STREET: i32 = 3;
@@ -178,11 +178,20 @@ pub struct CardState<Community: Hash = [Card; 5]> {
 
 impl CardState {
     fn new() -> Self {
-        // TODO: make this a seeded rng for reprod
         let mut rng = rand::rng();
         let p0 = CardSet::sample(&mut rng, 2);
         let p1 = CardSet::sample_remain(p0, &mut rng, 2);
-        let community = CardSet::sample_remain_ordered::<5, ThreadRng>(p0 | p1, &mut rng);
+        let community = CardSet::sample_remain_ordered::<5>(p0 | p1, &mut rng);
+        Self {
+            hands: [p0, p1],
+            community,
+        }
+    }
+
+    fn new_rng(mut rng: &mut impl Rng) -> Self {
+        let p0 = CardSet::sample(&mut rng, 2);
+        let p1 = CardSet::sample_remain(p0, &mut rng, 2);
+        let community = CardSet::sample_remain_ordered::<5>(p0 | p1, rng);
         Self {
             hands: [p0, p1],
             community,
@@ -267,6 +276,10 @@ pub struct Board {
 impl Board {
     pub fn new() -> Self {
         Self::with_cards(CardState::new())
+    }
+
+    pub fn new_rng(rng: &mut impl Rng) -> Self {
+        Self::with_cards(CardState::new_rng(rng))
     }
 
     fn with_cards(presampled: CardState) -> Self {

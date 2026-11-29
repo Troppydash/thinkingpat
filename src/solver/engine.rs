@@ -345,7 +345,7 @@ impl Solver {
             }
         } else {
             let mut counterfactual_value = [0.0_f64; MAX_ACTIONS];
-           
+
             for i in 0..actions {
                 self.prefetch(self.nodes[node_index].children[i], group_cache);
             }
@@ -407,7 +407,7 @@ impl Solver {
             }
 
             for player in Player::ALL {
-                let board = Board::new();
+                let board = Board::new_rng(&mut rng);
                 let group_cache = self.groups.to_cache(&board);
                 self.mc_cfr(player, &board, 0, &group_cache, &mut rng);
                 self.discount_period = (self.nodes_touched / DISCOUNT_NODES_PER_PERIOD + 1) as u32;

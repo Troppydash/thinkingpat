@@ -292,7 +292,7 @@ impl CardSet {
         out
     }
 
-    pub fn sample_remain_ordered<const N: usize, R: Rng>(cards: CardSet, rng: &mut R) -> [Card; N] {
+    pub fn sample_remain_ordered<const N: usize>(cards: CardSet, rng: &mut impl Rng) -> [Card; N] {
         let mut out = [Card::DEFAULT; N];
         let mut i = 0;
         let mut found = cards;
@@ -310,7 +310,7 @@ impl CardSet {
     }
 
     /// (hand, community)
-    pub fn sample2<R: Rng>(rng: &mut R, hand: usize, community: usize) -> (CardSet, CardSet) {
+    pub fn sample2(rng: &mut impl Rng, hand: usize, community: usize) -> (CardSet, CardSet) {
         let hand = Self::sample(rng, hand);
         let community = Self::sample_remain(hand, rng, community);
         (hand, community)

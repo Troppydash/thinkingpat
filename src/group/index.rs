@@ -8,7 +8,7 @@ use crate::{
     group::group::Group,
 };
 
-pub const fn choose(n: u64, mut k: u64) -> u64 {
+const fn choose_internal(n: u64, mut k: u64) -> u64 {
     if k > n {
         return 0;
     }
@@ -24,6 +24,31 @@ pub const fn choose(n: u64, mut k: u64) -> u64 {
         i += 1;
     }
     out
+}
+
+pub const fn choose(n: u64, k: u64) -> u64 {
+    const N: usize = Card::COUNT + 1;
+    const OUT: [[u64; N]; N] = {
+        let mut out = [[0; N]; N];
+        let mut i = 0;
+        while i < N {
+            let mut j = 0;
+            while j < N {
+                out[i][j] = choose_internal(i as u64, j as u64);
+                j += 1;
+            }
+
+            i += 1;
+        }
+
+        out
+    };
+
+    if (n as usize) >= N || (k as usize) >= N {
+        choose_internal(n, k)
+    } else {
+        OUT[n as usize][k as usize]
+    }
 }
 
 pub const fn choose_usize(n: usize, k: usize) -> usize {
