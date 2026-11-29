@@ -83,7 +83,7 @@ impl InferenceSolver {
         }
 
         for policy in solver.policies.iter() {
-            writer.write_all(as_bytes(&policy.strategy_sum)).unwrap();
+            writer.write_all(as_bytes(&policy.strategies())).unwrap();
         }
     }
 

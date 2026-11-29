@@ -76,13 +76,14 @@ fn cfr_solve(filename: &str, path: &str, reference: Option<(&str, &str)>, iters:
     });
 
     let groups = try_load(&LATEST, path);
+    let equity = Equity::new(path);
     let mut solver = Solver::new(groups);
     solver.solve(filename, iters, |solver| match &mut reference_program {
         None => {
             println!("warn no inference bot");
             let engines: Vec<Box<dyn Bot>> = vec![
                 Box::new(solver),
-                Box::new(Equity),
+                Box::new(equity.clone()),
                 Box::new(Random),
                 Box::new(Raiser),
             ];
@@ -93,7 +94,7 @@ fn cfr_solve(filename: &str, path: &str, reference: Option<(&str, &str)>, iters:
             let engines: Vec<Box<dyn Bot>> = vec![
                 Box::new(solver),
                 Box::new(reference_program),
-                Box::new(Equity),
+                Box::new(equity.clone()),
                 Box::new(Random),
                 Box::new(Raiser),
             ];

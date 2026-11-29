@@ -1,10 +1,60 @@
+use std::rc::Rc;
+
 use crate::{
     bot::bot::Bot,
-    dist::sample::simulate_equity,
-    game::board::{Action, Board},
+    dist::{
+        sample::{Preflop, SamplePreflopVersions},
+        texture::{BINS, Flop, River, TextureFlopVersions, TextureRiverVersions, TextureTurnVersions, Turn},
+    },
+    game::{
+        board::{Action, Board, Street},
+        card::CardSet,
+    },
+    group::index::SuitIndex,
+    ver::try_load,
 };
 
-pub struct Equity;
+struct Tables {
+    preflop: Preflop,
+    flop: Flop,
+    turn: Turn,
+    river: River,
+    indices: [SuitIndex; Street::COUNT],
+}
+
+/// Plays the action with the best EV against a random hand
+#[derive(Clone)]
+pub struct Equity(Rc<Tables>);
+
+impl Equity {
+    pub fn new(path: &str) -> Self {
+        Self(Rc::new(Tables {
+            preflop: try_load(&SamplePreflopVersions::V2, path),
+            flop: try_load(&TextureFlopVersions::V2, path),
+            turn: try_load(&TextureTurnVersions::V2, path),
+            river: try_load(&TextureRiverVersions::V2, path),
+            indices: Street::ALL.map(|street| SuitIndex::new(2, street.visible_community())),
+        }))
+    }
+
+    fn equity(&self, hand: CardSet, community: CardSet, street: Street) -> f32 {
+        let tables = &*self.0;
+        let index = &tables.indices[street as usize];
+        let mean = |bins: [f32; BINS]| -> f32 {
+            bins.iter()
+                .enumerate()
+                .map(|(i, p)| p * (i as f32 + 0.5) / BINS as f32)
+                .sum()
+        };
+        
+        match street {
+            Street::Preflop => mean(tables.preflop.equity(hand, index)),
+            Street::Flop => mean(tables.flop.equity(hand, community, index)),
+            Street::Turn => mean(tables.turn.equity(hand, community, index)),
+            Street::River => tables.river.equity(hand, community, index),
+        }
+    }
+}
 
 impl Bot for Equity {
     fn play(&mut self, board: &Board, history: &[Action]) -> Action {
@@ -14,13 +64,7 @@ impl Bot for Equity {
             .iter()
             .cloned()
             .collect();
-        let bins = 1000;
-        let equity = &simulate_equity(hand, community, bins, 100, Some(100));
-        let equity: f32 = equity
-            .iter()
-            .enumerate()
-            .map(|(i, x)| x * i as f32 / bins as f32)
-            .sum();
+        let equity = self.equity(hand, community, board.street());
 
         let raises = history
             .iter()

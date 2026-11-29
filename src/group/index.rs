@@ -149,6 +149,19 @@ struct PatternData {
     offset: usize,
 }
 
+/// C(n, k) for k in 1..=4: same integers as [choose].
+/// n stays below ~36k here, so n^4 fits in u64.
+#[inline]
+fn choose_up_to_4(n: u64, k: u64) -> u64 {
+    debug_assert!((1..=4).contains(&k));
+    match k {
+        1 => n,
+        2 => n * (n - 1) / 2,
+        3 => n * (n - 1) * (n - 2) / 6,
+        _ => n * (n - 1) * (n - 2) * (n - 3) / 24,
+    }
+}
+
 // For a specific suit, index (hand, community)
 fn index_suit(hand: u16, community: u16) -> usize {
     // note the subset for community always excludes hand, so we are free to exclude them
@@ -410,7 +423,8 @@ impl Group for SuitIndex {
             // note that [suits] is sorted ascend so cns is increasing within each multiset
             // this multiset is over (cns0 + 0, cns1 + 1, ...)
             let position = (i - start) as u64;
-            index += choose(value as u64 + position, position + 1) as usize * data.strides[start];
+            index +=
+                choose_up_to_4(value as u64 + position, position + 1) as usize * data.strides[start];
         }
         index + data.offset
     }

@@ -28,7 +28,10 @@ const ITER_SAVE: usize = 20_000_000;
 /// aim for per 5 min
 const ITER_RESPONSE: usize = 5_000_000;
 
+// TODO: maybe consider different discounts per regret / iteration
 const DISCOUNT_NODES_PER_PERIOD: u64 = 20_000_000;
+
+const BOARD_REUSE_ITERS: usize = 2;
 
 pub const MAX_ACTIONS: usize = 3;
 pub type Actions = [f32; MAX_ACTIONS];
@@ -37,30 +40,97 @@ pub fn as_bytes<T: Copy>(v: &T) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v as *const T as *const u8, size_of::<T>()) }
 }
 
-#[repr(C)]
+/// 16-bit block floating point: value = mantissa * UNIT * 2^shift
+#[repr(C, align(16))]
 #[derive(Default, Clone, Copy, Serialize, Deserialize)]
 pub struct InfosetData {
-    // TODO: consider fixed point
-    regret_sum: Actions,
-    pub strategy_sum: Actions,
-    discount_period: u32,
+    regret: [i16; MAX_ACTIONS],
+    strategy: [u16; MAX_ACTIONS],
+    regret_shift: u8,
+    strategy_shift: u8,
+}
+
+const REGRET_UNIT: f64 = 1.0 / 64.0;
+const STRATEGY_UNIT: f64 = 1.0 / 1024.0;
+
+/// Adds `delta` (true units) to mantissas sharing exponent `shift`, with stochastic rounding
+/// so small increments survive in expectation. Rescales so the largest |mantissa| stays
+/// within (limit / 4, limit], keeping precision without overflowing.
+#[inline]
+fn block_add(
+    mantissas: [i32; MAX_ACTIONS],
+    shift: &mut u8,
+    delta: &[f64; MAX_ACTIONS],
+    actions: usize,
+    unit: f64,
+    limit: f64,
+    rng: &mut impl Rng,
+) -> [i32; MAX_ACTIONS] {
+    // 1 / (unit * 2^shift)
+    let inv_scale = f64::from_bits((1023 - u64::from(*shift)) << 52) / unit;
+    let mut values: [f64; MAX_ACTIONS] = std::array::from_fn(|i| {
+        if i < actions { mantissas[i] as f64 + delta[i] * inv_scale } else { 0.0 }
+    });
+
+    let mut largest = values.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    while largest > limit {
+        *shift += 1;
+        largest *= 0.5;
+        values = values.map(|v| v * 0.5);
+    }
+    while *shift > 0 && largest * 4.0 < limit {
+        *shift -= 1;
+        largest *= 2.0;
+        values = values.map(|v| v * 2.0);
+    }
+
+    // one draw, 21 random bits per lane
+    let bits = rng.next_u64();
+    std::array::from_fn(|i| {
+        let u = ((bits >> (21 * i)) & 0x1F_FFFF) as f64 * (1.0 / (1u64 << 21) as f64);
+        (values[i] + u).floor() as i32
+    })
 }
 
 impl InfosetData {
-    fn discount_to(&mut self, period: u32) {
-        let previous = self.discount_period.max(1);
-        debug_assert!(period >= previous);
-        if previous != period {
-            // Product of k/(k+1) over skipped boundaries telescopes.
-            let factor = previous as f64 / period as f64;
-            for x in &mut self.regret_sum {
-                *x = (*x as f64 * factor) as f32;
-            }
-            for x in &mut self.strategy_sum {
-                *x = (*x as f64 * factor) as f32;
-            }
-        }
-        self.discount_period = period;
+    /// Regrets up to a common positive factor (only ratios and signs are meaningful).
+    #[inline]
+    fn regrets(&self) -> Actions {
+        self.regret.map(|m| m as f32)
+    }
+
+    /// Strategy sums up to a common positive factor.
+    #[inline]
+    pub fn strategies(&self) -> Actions {
+        self.strategy.map(|m| m as f32)
+    }
+
+    #[inline]
+    fn add_regret(&mut self, delta: &[f64; MAX_ACTIONS], actions: usize, rng: &mut impl Rng) {
+        let m = block_add(
+            self.regret.map(i32::from),
+            &mut self.regret_shift,
+            delta,
+            actions,
+            REGRET_UNIT,
+            32000.0,
+            rng,
+        );
+        self.regret = m.map(|x| x.clamp(i16::MIN as i32, i16::MAX as i32) as i16);
+    }
+
+    #[inline]
+    fn add_strategy(&mut self, delta: &[f64; MAX_ACTIONS], actions: usize, rng: &mut impl Rng) {
+        let m = block_add(
+            self.strategy.map(i32::from),
+            &mut self.strategy_shift,
+            delta,
+            actions,
+            STRATEGY_UNIT,
+            65000.0,
+            rng,
+        );
+        self.strategy = m.map(|x| x.clamp(0, u16::MAX as i32) as u16);
     }
 }
 
@@ -262,7 +332,7 @@ impl Solver {
         actions: usize,
         _rng: &mut impl Rng,
     ) -> Actions {
-        let regrets = &data.regret_sum;
+        let regrets = data.regrets();
         let total: f64 = regrets[..actions].iter().map(|x| x.max(0.0) as f64).sum();
         let mut strategy = [0.0; MAX_ACTIONS];
         if total < f64::EPSILON {
@@ -277,7 +347,7 @@ impl Solver {
 
     #[inline]
     fn average_strategy(&self, data: &InfosetData, actions: usize) -> Actions {
-        let strategies = &data.strategy_sum;
+        let strategies = data.strategies();
         let total: f64 = strategies[..actions].iter().map(|x| *x as f64).sum();
         let mut strategy = [0.0; MAX_ACTIONS];
         if total < f64::EPSILON {
@@ -355,42 +425,40 @@ impl Solver {
             return winnings[responder as usize] as f64;
         }
 
-        let node = &self.nodes[node_index];
+        // Local copy: the recursive calls take &mut self, so reading through self.nodes
+        // would reload (and bounds check) the node for every child.
+        let node = self.nodes[node_index];
         let stm = node.stm;
         let street = node.street;
         let actions = node.actions;
+        let children = node.children;
 
         // prefetch early, also for sampled path
-        for i in 0..actions {
-            self.prefetch(self.nodes[node_index].children[i], group_cache);
+        for &child in &children[..actions] {
+            self.prefetch(child, group_cache);
         }
 
         let group = group_cache.get(stm, street);
+        let policy_index = self.policy_index(node_index, group);
 
-        let discount_period = self.discount_period;
-        self.policy_mut(node_index, group)
-            .discount_to(discount_period);
+        let weight = self.discount_period as f64;
 
-        let data = *self.policy(node_index, group);
+        let data = self.policies[policy_index];
         let strategy = self.regret_matching(&data, actions, rng);
 
         let value: f64;
         if stm != responder {
             let sampled = sample_strategy(&strategy, actions, rng);
-            let child_node = self.nodes[node_index].children[sampled];
-            value = self.mc_cfr(responder, base_board, child_node, group_cache, rng);
+            value = self.mc_cfr(responder, base_board, children[sampled], group_cache, rng);
 
-            let data = self.policy_mut(node_index, group);
-            for i in 0..actions {
-                data.strategy_sum[i] += strategy[i];
-            }
+            let delta = strategy.map(|s| s as f64 * weight);
+            self.policies[policy_index].add_strategy(&delta, actions, rng);
         } else {
             let mut counterfactual_value = [0.0_f64; MAX_ACTIONS];
 
             for i in 0..actions {
-                let child_node = self.nodes[node_index].children[i];
                 counterfactual_value[i] =
-                    self.mc_cfr(responder, base_board, child_node, group_cache, rng);
+                    self.mc_cfr(responder, base_board, children[i], group_cache, rng);
             }
 
             value = counterfactual_value
@@ -400,10 +468,8 @@ impl Solver {
                 .sum();
 
             // regret sum update
-            let data = self.policy_mut(node_index, group);
-            for i in 0..actions {
-                data.regret_sum[i] += (counterfactual_value[i] - value) as f32;
-            }
+            let delta = counterfactual_value.map(|v| (v - value) * weight);
+            self.policies[policy_index].add_regret(&delta, actions, rng);
         }
 
         value
@@ -430,7 +496,14 @@ impl Solver {
         let initial_iters = self.iters;
         let target = self.iters.saturating_add(iters);
         let start = Instant::now();
+        let mut dealt: Option<(Board, EngineGroupCache)> = None;
         while self.iters < target {
+            if (self.iters - initial_iters) % BOARD_REUSE_ITERS == 0 {
+                let board = Board::new_rng(&mut rng);
+                let group_cache = self.groups.to_cache(&board);
+                dealt = Some((board, group_cache));
+            }
+            
             self.iters += 1;
 
             if self.iters % ITER_PRINT == 0 {
@@ -443,10 +516,9 @@ impl Solver {
                 );
             }
 
+            let (board, group_cache) = dealt.as_ref().unwrap();
             for player in Player::ALL {
-                let board = Board::new_rng(&mut rng);
-                let group_cache = self.groups.to_cache(&board);
-                self.mc_cfr(player, &board, 0, &group_cache, &mut rng);
+                self.mc_cfr(player, board, 0, group_cache, &mut rng);
                 self.discount_period = (self.nodes_touched / DISCOUNT_NODES_PER_PERIOD + 1) as u32;
             }
 
