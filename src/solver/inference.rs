@@ -21,7 +21,8 @@ type Policy = [f32; MAX_ACTIONS];
 #[derive(Clone, Copy, Deserialize, Serialize)]
 struct InferenceNode {
     children: [usize; MAX_ACTIONS],
-    policy_start: usize, // index into a Strategy list
+    policy_start: usize, // byte offset of this node's group 0
+    policy_stride: usize, // bytes between consecutive groups (group-major layout)
 }
 
 pub struct InferenceSolver {
@@ -41,7 +42,7 @@ impl InferenceSolver {
             *(self
                 .mmap
                 .as_ptr()
-                .add(node.policy_start + group * size_of::<Policy>())
+                .add(node.policy_start + group * node.policy_stride)
                 as *const Policy)
         }
     }
@@ -62,6 +63,7 @@ impl InferenceSolver {
                     .write_all(as_bytes(&InferenceNode {
                         children: [usize::MAX; MAX_ACTIONS],
                         policy_start: usize::MAX,
+                        policy_stride: 0,
                     }))
                     .unwrap();
                 continue;
@@ -69,10 +71,12 @@ impl InferenceSolver {
 
             let policy_start =
                 nodes * size_of::<InferenceNode>() + node.policy_offset * size_of::<Policy>();
+            let policy_stride = solver.street_stride(node.street) * size_of::<Policy>();
 
             let inference_node = InferenceNode {
                 children: node.children.to_vec().try_into().unwrap(),
                 policy_start,
+                policy_stride,
             };
 
             writer.write_all(as_bytes(&inference_node)).unwrap();

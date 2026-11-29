@@ -1,8 +1,6 @@
 use core::panic;
 use std::{
-    fs::File,
-    io::{self, BufReader, BufWriter, Read, Write},
-    time::Instant,
+    collections::VecDeque, fs::File, io::{self, BufReader, BufWriter, Read, Write}, time::Instant,
 };
 
 use fxhash::FxHashMap;
@@ -103,13 +101,13 @@ enum Winnings {
 #[derive(Copy, Clone, Serialize, Deserialize)]
 pub struct BettingNode {
     /// indices of action childs
-    pub children: [usize; MAX_ACTIONS],
-    /// group indexed
-    pub policy_offset: usize,
+    pub(crate) children: [usize; MAX_ACTIONS],
+    /// base index into policies. add `group * street_stride[street]` (group-major per street).
+    pub(crate) policy_offset: usize,
     // metadata //
     winnings: Winnings,
     stm: Player,
-    street: Street,
+    pub(crate) street: Street,
     actions: usize,
 }
 
@@ -123,6 +121,8 @@ pub struct Solver {
     pub(crate) nodes: Vec<BettingNode>,
     pub(crate) policies: Vec<InfosetData>,
     groups: EngineGroups,
+    /// non-terminal nodes per street
+    street_stride: [usize; Street::COUNT],
     iters: usize,
     nodes_touched: u64,
     discount_period: u32,
@@ -134,6 +134,7 @@ impl Solver {
             nodes: vec![],
             policies: vec![],
             groups,
+            street_stride: [0; Street::COUNT],
             iters: 0,
             nodes_touched: 0,
             discount_period: 1,
@@ -147,12 +148,7 @@ impl Solver {
         nodes * size_of::<BettingNode>() + nodes * groups * size_of::<InfosetData>() / 2
     }
 
-    fn traverse(
-        &mut self,
-        board: &Board,
-        prev_action: Option<&Action>,
-        policy_len: &mut usize,
-    ) -> usize {
+    fn traverse(&mut self, board: &Board, prev_action: Option<&Action>) -> usize {
         if let Outcome::Winnings(winnings) = board.outcome() {
             let winnings = match prev_action {
                 None | Some(Action::Fold) => Winnings::Value(winnings),
@@ -172,23 +168,21 @@ impl Solver {
             return self.nodes.len() - 1;
         }
 
-        let groups: usize = self.groups.street_size(board.street());
         let actions = board.get_actions();
         let node_id = self.nodes.len();
         self.nodes.push(BettingNode {
             children: [usize::MAX; MAX_ACTIONS],
-            policy_offset: *policy_len,
+            policy_offset: usize::MAX, // assigned by layout_policies
             winnings: Winnings::None,
             stm: board.stm(),
             street: board.street(),
             actions: actions.len(),
         });
-        *policy_len += groups;
 
         for (i, action) in actions.iter().enumerate() {
             let mut new_board = board.clone();
             new_board.play(*action);
-            self.nodes[node_id].children[i] = self.traverse(&new_board, Some(action), policy_len);
+            self.nodes[node_id].children[i] = self.traverse(&new_board, Some(action));
         }
 
         node_id
@@ -196,10 +190,51 @@ impl Solver {
 
     fn make_betting_tree(&mut self) {
         self.nodes.clear();
-        let mut policy_len = 0;
-        self.traverse(&Board::new(), None, &mut policy_len);
-
+        self.traverse(&Board::new(), None);
+        let policy_len = self.layout_policies();
         self.policies = Self::make_policies(policy_len);
+    }
+
+    /// Group-major layout within each street, index = street_base + group * stride + local
+    fn layout_policies(&mut self) -> usize {
+        let mut local = vec![usize::MAX; self.nodes.len()];
+        let mut stride = [0; Street::COUNT];
+        let mut queue = VecDeque::from([0usize]);
+        while let Some(id) = queue.pop_front() {
+            let node = &self.nodes[id];
+            if node.is_terminal() {
+                continue;
+            }
+            let street = node.street as usize;
+            local[id] = stride[street];
+            stride[street] += 1;
+            queue.extend(node.children[..node.actions].iter().copied());
+        }
+
+        let mut base = 0;
+        let mut street_base = [0; Street::COUNT];
+        for street in Street::ALL {
+            street_base[street as usize] = base;
+            base += stride[street as usize] * self.groups.street_size(street);
+        }
+
+        for (node, &local) in self.nodes.iter_mut().zip(&local) {
+            if !node.is_terminal() {
+                node.policy_offset = street_base[node.street as usize] + local;
+            }
+        }
+        self.street_stride = stride;
+        base
+    }
+
+    pub fn street_stride(&self, street: Street) -> usize {
+        self.street_stride[street as usize]
+    }
+
+    #[inline]
+    fn policy_index(&self, node: usize, group: usize) -> usize {
+        let node = &self.nodes[node];
+        node.policy_offset + group * self.street_stride[node.street as usize]
     }
 
     fn make_policies(n: usize) -> Vec<InfosetData> {
@@ -257,12 +292,13 @@ impl Solver {
 
     #[inline]
     fn policy(&self, node: usize, group: usize) -> &InfosetData {
-        &self.policies[self.nodes[node].policy_offset + group]
+        &self.policies[self.policy_index(node, group)]
     }
 
     #[inline]
     fn policy_mut(&mut self, node: usize, group: usize) -> &mut InfosetData {
-        &mut self.policies[self.nodes[node].policy_offset + group]
+        let index = self.policy_index(node, group);
+        &mut self.policies[index]
     }
 
     #[inline]
@@ -270,7 +306,7 @@ impl Solver {
         let node = &self.nodes[child_node];
         if !node.is_terminal() {
             let child_group = group_cache.get(node.stm, node.street);
-            let policy_offset = node.policy_offset + child_group;
+            let policy_offset = self.policy_index(child_node, child_group);
             #[cfg(target_arch = "x86_64")]
             {
                 unsafe {
@@ -324,6 +360,11 @@ impl Solver {
         let street = node.street;
         let actions = node.actions;
 
+        // prefetch early, also for sampled path
+        for i in 0..actions {
+            self.prefetch(self.nodes[node_index].children[i], group_cache);
+        }
+
         let group = group_cache.get(stm, street);
 
         let discount_period = self.discount_period;
@@ -345,10 +386,6 @@ impl Solver {
             }
         } else {
             let mut counterfactual_value = [0.0_f64; MAX_ACTIONS];
-
-            for i in 0..actions {
-                self.prefetch(self.nodes[node_index].children[i], group_cache);
-            }
 
             for i in 0..actions {
                 let child_node = self.nodes[node_index].children[i];
