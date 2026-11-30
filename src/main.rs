@@ -6,22 +6,16 @@ use std::str::FromStr;
 use rustyline::DefaultEditor;
 
 use crate::{
-    arena::ui::{BinaryProgram, ProgramArena},
-    bot::{
-        bot::Bot,
-        equity::Equity,
-        random::{Raiser, Random},
-    },
-    game::{
+    arena::ui::{BinaryProgram, ProgramArena}, bot::{
+        bot::Bot, equity::Equity, random::{Caller, Raiser, Random},
+    }, game::{
         board::{Action, Board, Player, Street},
         card::{Card, CardSet},
-    },
-    solver::{
+    }, solver::{
         engine::Solver,
         group::{EngineGroups, EngineGroupsVersions},
         inference::InferenceSolver,
-    },
-    ver::try_load,
+    }, ver::try_load,
 };
 
 mod arena;
@@ -84,7 +78,7 @@ fn cfr_solve(filename: &str, path: &str, reference: Option<(&str, &str)>, iters:
             let engines: Vec<Box<dyn Bot>> = vec![
                 Box::new(solver),
                 Box::new(equity.clone()),
-                Box::new(Random),
+                Box::new(Caller),
                 Box::new(Raiser),
             ];
             let mut arena = ProgramArena::new(engines);

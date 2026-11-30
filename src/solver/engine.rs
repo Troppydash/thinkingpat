@@ -1,6 +1,9 @@
 use core::panic;
 use std::{
-    collections::VecDeque, fs::File, io::{self, BufReader, BufWriter, Read, Write}, time::Instant,
+    collections::VecDeque,
+    fs::File,
+    io::{self, BufReader, BufWriter, Read, Write},
+    time::Instant,
 };
 
 use fxhash::FxHashMap;
@@ -28,8 +31,13 @@ const ITER_SAVE: usize = 20_000_000;
 /// aim for per 5 min
 const ITER_RESPONSE: usize = 5_000_000;
 
-// TODO: maybe consider different discounts per regret / iteration
 const DISCOUNT_NODES_PER_PERIOD: u64 = 20_000_000;
+
+/// DCFR, at period p:
+/// - regrets discounted by PI_1^p p^a / (p^a + 1)
+/// - the average strategy weighted by p^gamma
+const DCFR_ALPHA: f64 = 1.5;
+const DCFR_GAMMA: f64 = 2.0;
 
 const BOARD_REUSE_ITERS: usize = 2;
 
@@ -69,7 +77,11 @@ fn block_add(
     // 1 / (unit * 2^shift)
     let inv_scale = f64::from_bits((1023 - u64::from(*shift)) << 52) / unit;
     let mut values: [f64; MAX_ACTIONS] = std::array::from_fn(|i| {
-        if i < actions { mantissas[i] as f64 + delta[i] * inv_scale } else { 0.0 }
+        if i < actions {
+            mantissas[i] as f64 + delta[i] * inv_scale
+        } else {
+            0.0
+        }
     });
 
     let mut largest = values.iter().fold(0.0f64, |m, v| m.max(v.abs()));
@@ -196,6 +208,9 @@ pub struct Solver {
     iters: usize,
     nodes_touched: u64,
     discount_period: u32,
+    /// increment weights for the current period, see `set_period`
+    regret_weight: f64,
+    strategy_weight: f64,
 }
 
 impl Solver {
@@ -208,7 +223,24 @@ impl Solver {
             iters: 0,
             nodes_touched: 0,
             discount_period: 1,
+            regret_weight: 1.0,
+            strategy_weight: 1.0,
         }
+    }
+
+    fn set_period(&mut self, period: u32) {
+        if period == self.discount_period {
+            return;
+        }
+
+        self.discount_period = period;
+        self.regret_weight = (1..period)
+            .map(|k| {
+                let k = (k as f64).powf(DCFR_ALPHA);
+                (k + 1.0) / k
+            })
+            .product();
+        self.strategy_weight = (period as f64).powf(DCFR_GAMMA);
     }
 
     fn estimate_memory(&self) -> usize {
@@ -425,8 +457,6 @@ impl Solver {
             return winnings[responder as usize] as f64;
         }
 
-        // Local copy: the recursive calls take &mut self, so reading through self.nodes
-        // would reload (and bounds check) the node for every child.
         let node = self.nodes[node_index];
         let stm = node.stm;
         let street = node.street;
@@ -441,7 +471,6 @@ impl Solver {
         let group = group_cache.get(stm, street);
         let policy_index = self.policy_index(node_index, group);
 
-        let weight = self.discount_period as f64;
 
         let data = self.policies[policy_index];
         let strategy = self.regret_matching(&data, actions, rng);
@@ -451,7 +480,7 @@ impl Solver {
             let sampled = sample_strategy(&strategy, actions, rng);
             value = self.mc_cfr(responder, base_board, children[sampled], group_cache, rng);
 
-            let delta = strategy.map(|s| s as f64 * weight);
+            let delta = strategy.map(|s| s as f64 * self.strategy_weight);
             self.policies[policy_index].add_strategy(&delta, actions, rng);
         } else {
             let mut counterfactual_value = [0.0_f64; MAX_ACTIONS];
@@ -468,7 +497,7 @@ impl Solver {
                 .sum();
 
             // regret sum update
-            let delta = counterfactual_value.map(|v| (v - value) * weight);
+            let delta = counterfactual_value.map(|v| (v - value) * self.regret_weight);
             self.policies[policy_index].add_regret(&delta, actions, rng);
         }
 
@@ -503,7 +532,7 @@ impl Solver {
                 let group_cache = self.groups.to_cache(&board);
                 dealt = Some((board, group_cache));
             }
-            
+
             self.iters += 1;
 
             if self.iters % ITER_PRINT == 0 {
@@ -519,7 +548,7 @@ impl Solver {
             let (board, group_cache) = dealt.as_ref().unwrap();
             for player in Player::ALL {
                 self.mc_cfr(player, board, 0, group_cache, &mut rng);
-                self.discount_period = (self.nodes_touched / DISCOUNT_NODES_PER_PERIOD + 1) as u32;
+                self.set_period((self.nodes_touched / DISCOUNT_NODES_PER_PERIOD + 1) as u32);
             }
 
             if self.iters % ITER_SAVE == 0 || self.iters == target {
@@ -535,6 +564,7 @@ impl Solver {
     const CHECKPOINT_BUFFER_SIZE: usize = 64 * 1024;
 
     fn save(&self, filename: &str) {
+        // TODO: optimize this
         let writer = BufWriter::with_capacity(
             Self::CHECKPOINT_BUFFER_SIZE,
             File::create(filename).unwrap(),
@@ -587,8 +617,7 @@ impl Solver {
 
         solver.iters = read_u64(&mut reader).unwrap() as usize;
         solver.nodes_touched = read_u64(&mut reader).unwrap();
-        solver.discount_period =
-            u32::try_from(solver.nodes_touched / DISCOUNT_NODES_PER_PERIOD + 1).unwrap();
+        solver.set_period(u32::try_from(solver.nodes_touched / DISCOUNT_NODES_PER_PERIOD + 1).unwrap());
 
         reader
             .read_exact(unsafe {
