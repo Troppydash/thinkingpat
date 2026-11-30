@@ -12,7 +12,7 @@ use crate::{
         board::{Action, Board, Player, Street},
         card::{Card, CardSet},
     }, solver::{
-        engine::Solver,
+        engine::{DEFAULT_PLAY_THRESHOLD, Solver},
         group::{EngineGroups, EngineGroupsVersions},
         inference::InferenceSolver,
     }, ver::try_load,
@@ -100,6 +100,7 @@ fn cfr_solve(filename: &str, path: &str, reference: Option<(&str, &str)>, iters:
 
 fn ui(args: Vec<String>) {
     let mut engine: Option<InferenceSolver> = None;
+    let mut play_threshold = DEFAULT_PLAY_THRESHOLD;
 
     let mut process_line = |line: &String| -> bool {
         let parts: Vec<_> = line.split_whitespace().collect();
@@ -160,9 +161,17 @@ fn ui(args: Vec<String>) {
 
                     println!("info loading {} with {}", filename, path);
                     let groups = try_load(&LATEST, path);
-                    let solver = InferenceSolver::load(filename, groups);
+                    let mut solver = InferenceSolver::load(filename, groups);
+                    solver.play_threshold = play_threshold;
                     engine = Some(solver);
                     println!("info done");
+                }
+                "threshold" => {
+                    play_threshold = parts[1].parse().unwrap();
+                    if let Some(engine) = &mut engine {
+                        engine.play_threshold = play_threshold;
+                    }
+                    println!("info threshold {}", play_threshold);
                 }
                 "newgame" => {}
                 "go" => {

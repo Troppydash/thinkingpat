@@ -6,17 +6,17 @@ use std::{
     time::Instant,
 };
 
-use fxhash::FxHashMap;
 use rand::{
     Rng, RngExt, SeedableRng,
     distr::{Distribution, weighted::WeightedIndex},
+    rngs::SmallRng,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bot::bot::Bot,
     game::board::{
-        Action, Board, CardState,
+        Action, Board,
         Outcome::{self},
         Player, Street,
     },
@@ -44,6 +44,25 @@ const BOARD_REUSE_ITERS: usize = 2;
 pub const MAX_ACTIONS: usize = 3;
 pub type Actions = [f32; MAX_ACTIONS];
 
+pub const DEFAULT_PLAY_THRESHOLD: f32 = 0.25;
+
+pub fn purify(mut strategy: Actions, actions: usize, threshold: f32) -> Actions {
+    let best = (0..actions).fold(0, |b, i| if strategy[i] > strategy[b] { i } else { b });
+    for p in &mut strategy[..actions] {
+        if *p < threshold {
+            *p = 0.0;
+        }
+    }
+
+    let total: f32 = strategy[..actions].iter().sum();
+    if total <= 0.0 {
+        strategy[best] = 1.0;
+        return strategy;
+    }
+    strategy[..actions].iter_mut().for_each(|p| *p /= total);
+    strategy
+}
+
 pub fn as_bytes<T: Copy>(v: &T) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v as *const T as *const u8, size_of::<T>()) }
 }
@@ -58,8 +77,8 @@ pub struct InfosetData {
     strategy_shift: u8,
 }
 
-const REGRET_UNIT: f64 = 1.0 / 64.0;
-const STRATEGY_UNIT: f64 = 1.0 / 1024.0;
+const REGRET_UNIT_LOG2: u64 = 6; // 1/64
+const STRATEGY_UNIT_LOG2: u64 = 10; // 1/1024
 
 /// Adds `delta` (true units) to mantissas sharing exponent `shift`, with stochastic rounding
 /// so small increments survive in expectation. Rescales so the largest |mantissa| stays
@@ -70,12 +89,12 @@ fn block_add(
     shift: &mut u8,
     delta: &[f64; MAX_ACTIONS],
     actions: usize,
-    unit: f64,
+    unit_log2: u64,
     limit: f64,
     rng: &mut impl Rng,
 ) -> [i32; MAX_ACTIONS] {
-    // 1 / (unit * 2^shift)
-    let inv_scale = f64::from_bits((1023 - u64::from(*shift)) << 52) / unit;
+    // 1 / (unit * 2^shift) = 2^(unit_log2 - shift), exact
+    let inv_scale = f64::from_bits((1023 + unit_log2 - u64::from(*shift)) << 52);
     let mut values: [f64; MAX_ACTIONS] = std::array::from_fn(|i| {
         if i < actions {
             mantissas[i] as f64 + delta[i] * inv_scale
@@ -124,7 +143,7 @@ impl InfosetData {
             &mut self.regret_shift,
             delta,
             actions,
-            REGRET_UNIT,
+            REGRET_UNIT_LOG2,
             32000.0,
             rng,
         );
@@ -138,7 +157,7 @@ impl InfosetData {
             &mut self.strategy_shift,
             delta,
             actions,
-            STRATEGY_UNIT,
+            STRATEGY_UNIT_LOG2,
             65000.0,
             rng,
         );
@@ -199,6 +218,10 @@ impl BettingNode {
     }
 }
 
+/// L2 prefetches of the next deal's slabs per visited node
+const LOOKAHEAD_PER_NODE: usize = 4;
+const LOOKAHEAD_RANGES: usize = Player::COUNT * (Street::COUNT - 1);
+
 pub struct Solver {
     pub(crate) nodes: Vec<BettingNode>,
     pub(crate) policies: Vec<InfosetData>,
@@ -211,6 +234,12 @@ pub struct Solver {
     /// increment weights for the current period, see `set_period`
     regret_weight: f64,
     strategy_weight: f64,
+    pub play_threshold: f32,
+    /// first policy index of each street
+    street_base: [usize; Street::COUNT],
+    /// byte ranges of the next deal's policy slabs still to prefetch
+    lookahead: [(usize, usize); LOOKAHEAD_RANGES],
+    lookahead_index: usize,
 }
 
 impl Solver {
@@ -225,6 +254,10 @@ impl Solver {
             discount_period: 1,
             regret_weight: 1.0,
             strategy_weight: 1.0,
+            play_threshold: DEFAULT_PLAY_THRESHOLD,
+            street_base: [0; Street::COUNT],
+            lookahead: [(0, 0); LOOKAHEAD_RANGES],
+            lookahead_index: LOOKAHEAD_RANGES,
         }
     }
 
@@ -326,6 +359,7 @@ impl Solver {
             }
         }
         self.street_stride = stride;
+        self.street_base = street_base;
         base
     }
 
@@ -432,6 +466,55 @@ impl Solver {
         }
     }
 
+    fn queue_lookahead(&mut self, group_cache: &EngineGroupCache) {
+        let base = self.policies.as_ptr() as usize;
+        let mut i = 0;
+        for street in [Street::Flop, Street::Turn, Street::River] {
+            for player in Player::ALL {
+                let stride = self.street_stride[street as usize];
+                let start =
+                    self.street_base[street as usize] + group_cache.get(player, street) * stride;
+
+                let bytes = base + start * size_of::<InfosetData>();
+                self.lookahead[i] = (
+                    bytes & !63,
+                    (bytes & !63) + stride * size_of::<InfosetData>(),
+                );
+                i += 1;
+            }
+        }
+
+        self.lookahead_index = 0;
+    }
+
+    #[inline]
+    fn prefetch_ahead(&mut self) {
+        let Some((cur, end)) = self.lookahead.get_mut(self.lookahead_index) else {
+            return;
+        };
+
+        for line in 0..LOOKAHEAD_PER_NODE {
+            let addr = (*cur + line * 64) as *const i8;
+
+            #[cfg(target_arch = "aarch64")]
+            unsafe {
+                use core::arch::aarch64::{_PREFETCH_LOCALITY2, _PREFETCH_WRITE, _prefetch};
+                _prefetch::<_PREFETCH_WRITE, _PREFETCH_LOCALITY2>(addr);
+            }
+
+            #[cfg(target_arch = "x86_64")]
+            unsafe {
+                use std::arch::x86_64::{_MM_HINT_T1, _mm_prefetch};
+                _mm_prefetch(addr, _MM_HINT_T1);
+            }
+        }
+
+        *cur += LOOKAHEAD_PER_NODE * 64;
+        if *cur >= *end {
+            self.lookahead_index += 1;
+        }
+    }
+
     fn mc_cfr(
         &mut self,
         responder: Player,
@@ -441,6 +524,7 @@ impl Solver {
         rng: &mut impl Rng,
     ) -> f64 {
         self.nodes_touched += 1;
+        self.prefetch_ahead();
 
         // terminal
         if self.nodes[node_index].is_terminal() {
@@ -470,7 +554,6 @@ impl Solver {
 
         let group = group_cache.get(stm, street);
         let policy_index = self.policy_index(node_index, group);
-
 
         let data = self.policies[policy_index];
         let strategy = self.regret_matching(&data, actions, rng);
@@ -520,17 +603,26 @@ impl Solver {
             self.make_betting_tree();
         }
 
-        let mut rng = rand::rngs::SmallRng::seed_from_u64(42);
+        let mut rng = SmallRng::seed_from_u64(42);
 
         let initial_iters = self.iters;
         let target = self.iters.saturating_add(iters);
         let start = Instant::now();
+
+        let mut deal_rng = SmallRng::seed_from_u64(42 ^ 0x5EED_DEA1);
+        let mut deal = |solver: &Self| {
+            let board = Board::new_rng(&mut deal_rng);
+            let group_cache = solver.groups.to_cache(&board);
+            (board, group_cache)
+        };
+
+        let mut next = deal(self);
         let mut dealt: Option<(Board, EngineGroupCache)> = None;
         while self.iters < target {
             if (self.iters - initial_iters) % BOARD_REUSE_ITERS == 0 {
-                let board = Board::new_rng(&mut rng);
-                let group_cache = self.groups.to_cache(&board);
-                dealt = Some((board, group_cache));
+                let following = deal(self);
+                dealt = Some(std::mem::replace(&mut next, following));
+                self.queue_lookahead(&next.1);
             }
 
             self.iters += 1;
@@ -563,8 +655,10 @@ impl Solver {
 
     const CHECKPOINT_BUFFER_SIZE: usize = 64 * 1024;
 
+    // do this because `InfosetData` is 16 byte padded
+    const CHECKPOINT_ENTRY_BYTES: usize = std::mem::offset_of!(InfosetData, strategy_shift) + 1;
+
     fn save(&self, filename: &str) {
-        // TODO: optimize this
         let writer = BufWriter::with_capacity(
             Self::CHECKPOINT_BUFFER_SIZE,
             File::create(filename).unwrap(),
@@ -586,25 +680,43 @@ impl Solver {
         nodes_touched: u64,
         writer: impl Write,
     ) -> io::Result<()> {
-        let mut encoder = zstd::stream::write::Encoder::new(writer, 7)?;
+        let mut encoder = zstd::stream::write::Encoder::new(writer, 1)?;
         encoder.write_all(&(nodes.len() as u64).to_le_bytes())?;
         encoder.write_all(&(policies.len() as u64).to_le_bytes())?;
         encoder.write_all(&(iters as u64).to_le_bytes())?;
         encoder.write_all(&nodes_touched.to_le_bytes())?;
 
-        encoder.write_all(unsafe {
-            std::slice::from_raw_parts(policies.as_ptr() as *const u8, size_of_val(policies))
-        })?;
+        let mut buf = Vec::with_capacity(
+            Self::CHECKPOINT_BUFFER_SIZE + 8 + 64 * Self::CHECKPOINT_ENTRY_BYTES,
+        );
+        for chunk in policies.chunks(64) {
+            let mask = chunk.iter().enumerate().fold(0u64, |m, (i, p)| {
+                m | (as_bytes(p)[..Self::CHECKPOINT_ENTRY_BYTES]
+                    .iter()
+                    .any(|&b| b != 0) as u64)
+                    << i
+            });
+            buf.extend_from_slice(&mask.to_le_bytes());
+            for (i, p) in chunk.iter().enumerate() {
+                if mask >> i & 1 != 0 {
+                    buf.extend_from_slice(&as_bytes(p)[..Self::CHECKPOINT_ENTRY_BYTES]);
+                }
+            }
+            if buf.len() >= Self::CHECKPOINT_BUFFER_SIZE {
+                encoder.write_all(&buf)?;
+                buf.clear();
+            }
+        }
+        encoder.write_all(&buf)?;
 
         encoder.finish()?.flush()
     }
 
     pub fn load(filename: &str, groups: EngineGroups) -> Self {
-        let mut reader = zstd::stream::read::Decoder::new(BufReader::with_capacity(
+        let mut reader = BufReader::with_capacity(
             Self::CHECKPOINT_BUFFER_SIZE,
-            File::open(filename).unwrap(),
-        ))
-        .unwrap();
+            zstd::stream::read::Decoder::new(File::open(filename).unwrap()).unwrap(),
+        );
 
         let mut solver = Self::new(groups);
         solver.make_betting_tree();
@@ -617,16 +729,25 @@ impl Solver {
 
         solver.iters = read_u64(&mut reader).unwrap() as usize;
         solver.nodes_touched = read_u64(&mut reader).unwrap();
-        solver.set_period(u32::try_from(solver.nodes_touched / DISCOUNT_NODES_PER_PERIOD + 1).unwrap());
+        solver.set_period(
+            u32::try_from(solver.nodes_touched / DISCOUNT_NODES_PER_PERIOD + 1).unwrap(),
+        );
 
-        reader
-            .read_exact(unsafe {
-                std::slice::from_raw_parts_mut(
-                    solver.policies.as_mut_ptr() as *mut u8,
-                    size_of_val(&solver.policies[..]),
-                )
-            })
-            .unwrap();
+        for chunk in solver.policies.chunks_mut(64) {
+            let mask = read_u64(&mut reader).unwrap();
+            for (i, p) in chunk.iter_mut().enumerate() {
+                if mask >> i & 1 != 0 {
+                    reader
+                        .read_exact(unsafe {
+                            std::slice::from_raw_parts_mut(
+                                p as *mut InfosetData as *mut u8,
+                                Self::CHECKPOINT_ENTRY_BYTES,
+                            )
+                        })
+                        .unwrap();
+                }
+            }
+        }
 
         solver
     }
@@ -650,7 +771,12 @@ impl Solver {
             .groups
             .get(board.stm(), board.street(), &board.card_state_full());
 
-        self.average_strategy(self.policy(node, group), board.get_actions().len())
+        let actions = board.get_actions().len();
+        purify(
+            self.average_strategy(self.policy(node, group), actions),
+            actions,
+            self.play_threshold,
+        )
     }
 }
 

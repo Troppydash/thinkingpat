@@ -10,7 +10,7 @@ use crate::{
     bot::bot::Bot,
     game::board::{Action, Board},
     solver::{
-        engine::{Actions, MAX_ACTIONS, Solver, as_bytes},
+        engine::{Actions, DEFAULT_PLAY_THRESHOLD, MAX_ACTIONS, Solver, as_bytes, purify},
         group::EngineGroups,
     },
 };
@@ -28,6 +28,7 @@ struct InferenceNode {
 pub struct InferenceSolver {
     mmap: memmap2::Mmap,
     groups: EngineGroups,
+    pub play_threshold: f32,
 }
 
 impl InferenceSolver {
@@ -89,7 +90,11 @@ impl InferenceSolver {
 
     pub fn load(filename: &str, groups: EngineGroups) -> Self {
         let mmap = unsafe { memmap2::Mmap::map(&File::open(filename).unwrap()).unwrap() };
-        Self { mmap, groups }
+        Self {
+            mmap,
+            groups,
+            play_threshold: DEFAULT_PLAY_THRESHOLD,
+        }
     }
 
     pub fn lookup(&self, board: &Board, history: &[Action]) -> Actions {
@@ -123,7 +128,7 @@ impl InferenceSolver {
                 strategy[i] = (strategies[i] as f64 / total) as f32;
             }
         }
-        strategy
+        purify(strategy, actions, self.play_threshold)
     }
 }
 
