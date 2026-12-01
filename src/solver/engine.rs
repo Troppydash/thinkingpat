@@ -1,4 +1,3 @@
-use core::panic;
 use std::{
     collections::VecDeque,
     fs::File,
@@ -23,13 +22,13 @@ use crate::{
     solver::group::{EngineGroupCache, EngineGroups},
 };
 
-const ITER_PRINT: usize = 100_000;
+const ITER_PRINT: usize = 1_000_000;
 
-/// aim for per 5 min
-const ITER_SAVE: usize = 20_000_000;
+/// aim for per 4 min
+const ITER_SAVE: usize = 72_000_000;
 
-/// aim for per 5 min
-const ITER_RESPONSE: usize = 5_000_000;
+/// aim for per 2 min
+const ITER_RESPONSE: usize = 30_000_000;
 
 const DISCOUNT_NODES_PER_PERIOD: u64 = 20_000_000;
 
@@ -44,7 +43,20 @@ const BOARD_REUSE_ITERS: usize = 2;
 pub const MAX_ACTIONS: usize = 3;
 pub type Actions = [f32; MAX_ACTIONS];
 
-pub const DEFAULT_PLAY_THRESHOLD: f32 = 0.25;
+fn sep(mut n: u64) -> String {
+    let mut out = vec![];
+    while n > 0 {
+        out.push(format!("{:0>3}", (n % 1000)));
+        n /= 1000;
+    }
+
+    let len = out.len();
+    out[len - 1] = out[len - 1].trim_start_matches("0").to_string();
+
+    out.into_iter().rev().collect::<Vec<String>>().join("'")
+}
+
+pub const DEFAULT_PLAY_THRESHOLD: f32 = 0.15;
 
 pub fn purify(mut strategy: Actions, actions: usize, threshold: f32) -> Actions {
     let best = (0..actions).fold(0, |b, i| if strategy[i] > strategy[b] { i } else { b });
@@ -175,14 +187,19 @@ pub fn read_u64(reader: &mut impl Read) -> io::Result<u64> {
     Ok(u64::from_le_bytes(bytes))
 }
 
-fn sample_strategy(strategy: &Actions, actions: usize, rng: &mut impl Rng) -> usize {
-    let weights = &strategy[..actions];
-    let total: f64 = weights.iter().map(|&x| x as f64).sum();
-    let draw = rng.random::<f64>() * total;
+#[inline]
+fn sample_regrets(data: &InfosetData, actions: usize, rng: &mut impl Rng) -> usize {
+    let mut weights = data.regret.map(|r| i32::from(r).max(0) as u64);
+    let mut total: u64 = weights.iter().sum();
+    if total == 0 {
+        weights = [1; MAX_ACTIONS];
+        total = actions as u64;
+    }
+    let draw = ((rng.next_u64() >> 32) * total) >> 32;
 
-    let mut cumulative = 0.0;
+    let mut cumulative = 0;
     for i in 0..actions {
-        cumulative += strategy[i] as f64;
+        cumulative += weights[i];
         if draw < cumulative {
             return i;
         }
@@ -219,8 +236,57 @@ impl BettingNode {
 }
 
 /// L2 prefetches of the next deal's slabs per visited node
-const LOOKAHEAD_PER_NODE: usize = 4;
+const LOOKAHEAD_PER_NODE: usize = 8;
 const LOOKAHEAD_RANGES: usize = Player::COUNT * (Street::COUNT - 1);
+
+#[derive(Clone, Copy, Default)]
+#[repr(C, align(16))]
+struct HotNode {
+    children: [u16; MAX_ACTIONS],
+    /// HOT_* kind
+    kind: u8,
+    stm: u8,
+    street: u8,
+    actions: u8,
+    /// non-terminal: policy offset. terminal: winnings as two i16 (BB low, SB high)
+    data: u32,
+}
+
+const HOT_INNER: u8 = 0;
+const HOT_VALUE: u8 = 1;
+const HOT_BB_VALUE: u8 = 2;
+
+impl HotNode {
+    fn new(node: &BettingNode) -> Self {
+        let pack = |w: [i16; 2]| (w[0] as u16 as u32) | ((w[1] as u16 as u32) << 16);
+        let (kind, data) = match node.winnings {
+            Winnings::None => (HOT_INNER, u32::try_from(node.policy_offset).unwrap()),
+            Winnings::Value(w) => (HOT_VALUE, pack(w)),
+            Winnings::BBValue(w) => (HOT_BB_VALUE, pack(w)),
+        };
+
+        let mut children = [u16::MAX; MAX_ACTIONS];
+        for i in 0..node.actions {
+            children[i] = u16::try_from(node.children[i]).unwrap();
+        }
+
+        Self {
+            children,
+            kind,
+            stm: node.stm as u8,
+            street: node.street as u8,
+            actions: node.actions as u8,
+            data,
+        }
+    }
+
+    #[inline]
+    fn winnings(&self) -> [i16; 2] {
+        debug_assert!(self.kind != HOT_INNER);
+
+        [self.data as u16 as i16, (self.data >> 16) as u16 as i16]
+    }
+}
 
 pub struct Solver {
     pub(crate) nodes: Vec<BettingNode>,
@@ -237,6 +303,8 @@ pub struct Solver {
     pub play_threshold: f32,
     /// first policy index of each street
     street_base: [usize; Street::COUNT],
+    hot: Vec<HotNode>,
+    update_strategy: bool,
     /// byte ranges of the next deal's policy slabs still to prefetch
     lookahead: [(usize, usize); LOOKAHEAD_RANGES],
     lookahead_index: usize,
@@ -256,6 +324,8 @@ impl Solver {
             strategy_weight: 1.0,
             play_threshold: DEFAULT_PLAY_THRESHOLD,
             street_base: [0; Street::COUNT],
+            hot: vec![],
+            update_strategy: true,
             lookahead: [(0, 0); LOOKAHEAD_RANGES],
             lookahead_index: LOOKAHEAD_RANGES,
         }
@@ -360,6 +430,7 @@ impl Solver {
         }
         self.street_stride = stride;
         self.street_base = street_base;
+        self.hot = self.nodes.iter().map(HotNode::new).collect();
         base
     }
 
@@ -398,15 +469,14 @@ impl Solver {
         actions: usize,
         _rng: &mut impl Rng,
     ) -> Actions {
-        let regrets = data.regrets();
-        let total: f64 = regrets[..actions].iter().map(|x| x.max(0.0) as f64).sum();
+        let positive = data.regret.map(|r| i32::from(r).max(0));
+        let total = positive.iter().sum::<i32>();
         let mut strategy = [0.0; MAX_ACTIONS];
-        if total < f64::EPSILON {
+        if total == 0 {
             strategy[..actions].fill(1.0 / actions as f32);
         } else {
-            for i in 0..actions {
-                strategy[i] = (regrets[i].max(0.0) as f64 / total) as f32;
-            }
+            let total = total as f32;
+            strategy = positive.map(|p| p as f32 / total);
         }
         strategy
     }
@@ -439,10 +509,11 @@ impl Solver {
 
     #[inline]
     fn prefetch(&self, child_node: usize, group_cache: &EngineGroupCache) {
-        let node = &self.nodes[child_node];
-        if !node.is_terminal() {
-            let child_group = group_cache.get(node.stm, node.street);
-            let policy_offset = self.policy_index(child_node, child_group);
+        let node = &self.hot[child_node];
+        if node.kind == HOT_INNER {
+            let street = node.street as usize;
+            let child_group = group_cache.get_raw(node.stm as usize, street);
+            let policy_offset = node.data as usize + child_group * self.street_stride[street];
             #[cfg(target_arch = "x86_64")]
             {
                 unsafe {
@@ -524,47 +595,52 @@ impl Solver {
         rng: &mut impl Rng,
     ) -> f64 {
         self.nodes_touched += 1;
-        self.prefetch_ahead();
+
+        let node = self.hot[node_index];
 
         // terminal
-        if self.nodes[node_index].is_terminal() {
-            let winnings = match self.nodes[node_index].winnings {
-                Winnings::None => panic!(),
-                Winnings::Value(winnings) => winnings,
-                Winnings::BBValue(winnings) => match base_board.expert_showdown() {
+        if node.kind != HOT_INNER {
+            let winnings = node.winnings();
+            let winnings = if node.kind == HOT_VALUE {
+                winnings
+            } else {
+                match base_board.expert_showdown() {
                     None => [0, 0],
                     Some(Player::BB) => winnings,
                     Some(Player::SB) => [winnings[1], winnings[0]],
-                },
+                }
             };
 
             return winnings[responder as usize] as f64;
         }
 
-        let node = self.nodes[node_index];
-        let stm = node.stm;
-        let street = node.street;
-        let actions = node.actions;
-        let children = node.children;
+        self.prefetch_ahead();
+
+        let stm = Player::ALL[node.stm as usize];
+        let street = node.street as usize;
+        let actions = node.actions as usize;
+        let children = node.children.map(usize::from);
 
         // prefetch early, also for sampled path
         for &child in &children[..actions] {
             self.prefetch(child, group_cache);
         }
 
-        let group = group_cache.get(stm, street);
-        let policy_index = self.policy_index(node_index, group);
+        let group = group_cache.get_raw(node.stm as usize, street);
+        let policy_index = node.data as usize + group * self.street_stride[street];
 
         let data = self.policies[policy_index];
         let strategy = self.regret_matching(&data, actions, rng);
 
         let value: f64;
         if stm != responder {
-            let sampled = sample_strategy(&strategy, actions, rng);
+            let sampled = sample_regrets(&data, actions, rng);
             value = self.mc_cfr(responder, base_board, children[sampled], group_cache, rng);
 
-            let delta = strategy.map(|s| s as f64 * self.strategy_weight);
-            self.policies[policy_index].add_strategy(&delta, actions, rng);
+            if self.update_strategy {
+                let delta = strategy.map(|s| s as f64 * self.strategy_weight);
+                self.policies[policy_index].add_strategy(&delta, actions, rng);
+            }
         } else {
             let mut counterfactual_value = [0.0_f64; MAX_ACTIONS];
 
@@ -623,6 +699,9 @@ impl Solver {
                 let following = deal(self);
                 dealt = Some(std::mem::replace(&mut next, following));
                 self.queue_lookahead(&next.1);
+                self.update_strategy = true;
+            } else {
+                self.update_strategy = false;
             }
 
             self.iters += 1;
@@ -630,10 +709,10 @@ impl Solver {
             if self.iters % ITER_PRINT == 0 {
                 println!(
                     "info cfr iter {} period {} iter/s {}",
-                    self.iters,
+                    sep(self.iters as u64),
                     self.discount_period,
-                    (self.iters - initial_iters) as u64 * 1000
-                        / (start.elapsed().as_millis() as u64).max(1)
+                    sep((self.iters - initial_iters) as u64 * 1000
+                        / (start.elapsed().as_millis() as u64).max(1))
                 );
             }
 

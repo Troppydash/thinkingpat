@@ -28,6 +28,11 @@ impl EngineGroupCache {
     pub fn get(&self, stm: Player, street: Street) -> usize {
         self.cache[stm as usize][street as usize]
     }
+
+    #[inline]
+    pub fn get_raw(&self, stm: usize, street: usize) -> usize {
+        self.cache[stm][street]
+    }
 }
 
 pub struct EngineGroups {

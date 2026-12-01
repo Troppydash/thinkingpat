@@ -222,7 +222,7 @@ impl<'a> ProgramArena<'a> {
         winnings[0]
     }
 
-    pub fn play(&mut self, iters: usize, verbose: bool) {
+    pub fn play(&mut self, iters: usize, verbose: Option<usize>) {
         for iter in 0..iters {
             // round robin
             for i in 0..self.programs.len() {
@@ -237,7 +237,11 @@ impl<'a> ProgramArena<'a> {
             }
 
             let completed = iter + 1;
-            if (verbose && completed % 1000 == 0) || completed == iters {
+            if let Some(verbose) = verbose
+                && completed % verbose == 0
+            {
+                self.summary();
+            } else if completed == iters {
                 self.summary();
             }
         }

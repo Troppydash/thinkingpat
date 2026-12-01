@@ -42,10 +42,26 @@ https://www.desmos.com/calculator/z9bo4weu63
 - mem 16GB
 - info arena gap ./builds/2/thinkingpat ./builds/3/thinkingpat diff +0.0271 +- 0.0153 sb (worse)
 
-11_16 (v4)
+11_30 (v4)
 - preflop V5: 169
 - flop V6: 50 2000 = 100k
 - turn V6: 1 40 3000 = 120k
 - river V6: 1 10 40 500 = 200k
 - engine V6
-- mem 16GB
+- mem 11GB
+- 1'944'000'000 iters. still improving
+- strategy
+    - dcfr
+    - purity eval
+- perf
+    - fixed point infoset + regret matching/sample
+    - reuse board
+    - group indexed layout
+    - prefetching + lookahead prefetching 
+    - equity bot via texture
+    - saving via bitmask and zstd level 1
+    - suit index caching for to_cached per board
+    - choose speedup via memo
+    - betting tree size + outcome
+    - bits speedup on arm
+- M4: 350'000 iter/s

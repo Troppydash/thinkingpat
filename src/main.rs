@@ -6,16 +6,23 @@ use std::str::FromStr;
 use rustyline::DefaultEditor;
 
 use crate::{
-    arena::ui::{BinaryProgram, ProgramArena}, bot::{
-        bot::Bot, equity::Equity, random::{Caller, Raiser, Random},
-    }, game::{
+    arena::ui::{BinaryProgram, ProgramArena},
+    bot::{
+        bot::Bot,
+        equity::Equity,
+        human::Human,
+        random::{Caller, Raiser, Random},
+    },
+    game::{
         board::{Action, Board, Player, Street},
         card::{Card, CardSet},
-    }, solver::{
+    },
+    solver::{
         engine::{DEFAULT_PLAY_THRESHOLD, Solver},
         group::{EngineGroups, EngineGroupsVersions},
         inference::InferenceSolver,
-    }, ver::try_load,
+    },
+    ver::try_load,
 };
 
 mod arena;
@@ -82,7 +89,7 @@ fn cfr_solve(filename: &str, path: &str, reference: Option<(&str, &str)>, iters:
                 Box::new(Raiser),
             ];
             let mut arena = ProgramArena::new(engines);
-            arena.play(10000, false);
+            arena.play(10000, None);
         }
         Some(reference_program) => {
             let engines: Vec<Box<dyn Bot>> = vec![
@@ -93,7 +100,7 @@ fn cfr_solve(filename: &str, path: &str, reference: Option<(&str, &str)>, iters:
                 Box::new(Raiser),
             ];
             let mut arena = ProgramArena::new(engines);
-            arena.play(10000, false);
+            arena.play(10000, None);
         }
     });
 }
@@ -226,6 +233,25 @@ fn ui(args: Vec<String>) {
                     println!("warn unknown play command {}", parts[0]);
                 }
             },
+            "test" => {
+                // test path engine1_program:engine1_file
+                let path = parts[0];
+
+                let mut engines: Vec<Box<dyn Bot>> = parts[1..]
+                    .iter()
+                    .map(|&joined| {
+                        let [binary, filename] =
+                            joined.split(":").collect::<Vec<&str>>().try_into().unwrap();
+                        let mut program = Box::new(BinaryProgram::new(binary));
+                        program.load(path, filename);
+                        program as Box<dyn Bot>
+                    })
+                    .collect();
+
+                engines.push(Box::new(Human));
+                let mut arena = ProgramArena::new(engines);
+                arena.play(1_000_000, Some(1));
+            }
             "arena" => {
                 // arena path iters engine1_program:engine1_file engine2_program:engine2_file ...
                 let path = parts[0];
@@ -243,7 +269,7 @@ fn ui(args: Vec<String>) {
                     .collect();
 
                 let mut arena = ProgramArena::new(engines);
-                arena.play(iters, true);
+                arena.play(iters, Some(1000));
             }
             _ => {
                 println!("warn unknown command {}", command);

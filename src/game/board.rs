@@ -473,6 +473,24 @@ impl Board {
     pub fn outcome(&self) -> Outcome {
         self.outcome
     }
+
+    pub fn info(&self) -> String {
+        let state = self.card_state();
+        format!(
+            "hand {} community {}\nside {} street {} pot {}\nactions {}",
+            state.hands[self.stm() as usize].to_string(),
+            state
+                .community
+                .iter()
+                .map(|card| card.to_string())
+                .collect::<Vec<String>>()
+                .join(" "),
+            self.stm.to_string(),
+            self.street.to_string(),
+            self.pot(),
+            self.get_actions().iter().map(Action::to_string).collect::<Vec<String>>().join(" ")
+        )
+    }
 }
 
 #[cfg(test)]
