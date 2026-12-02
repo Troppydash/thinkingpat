@@ -40,6 +40,9 @@ const DCFR_GAMMA: f64 = 2.0;
 
 const BOARD_REUSE_ITERS: usize = 2;
 
+const EXPLORE_EPS: f64 = 0.04;
+const EXPLORE_EPS_U32: u64 = (EXPLORE_EPS * (u32::MAX as f64 + 1.0)) as u64;
+
 pub const MAX_ACTIONS: usize = 3;
 pub type Actions = [f32; MAX_ACTIONS];
 
@@ -634,7 +637,11 @@ impl Solver {
 
         let value: f64;
         if stm != responder {
-            let sampled = sample_regrets(&data, actions, rng);
+            let sampled = if (rng.next_u32() as u64) < EXPLORE_EPS_U32 {
+                ((rng.next_u32() as u64 * actions as u64) >> 32) as usize
+            } else {
+                sample_regrets(&data, actions, rng)
+            };
             value = self.mc_cfr(responder, base_board, children[sampled], group_cache, rng);
 
             if self.update_strategy {
