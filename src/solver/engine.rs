@@ -6,11 +6,10 @@ use std::{
 };
 
 use rand::{
-    Rng, RngExt, SeedableRng,
+    Rng, SeedableRng,
     distr::{Distribution, weighted::WeightedIndex},
     rngs::SmallRng,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::{
     bot::bot::Bot,
@@ -19,7 +18,11 @@ use crate::{
         Outcome::{self},
         Player, Street,
     },
-    solver::group::{EngineGroupCache, EngineGroups},
+    solver::{
+        group::{EngineGroupCache, EngineGroups},
+        infoset::{INFOSET_DATA_UNALIGNED, InfosetData},
+        node::{BettingNode, HOT_INNER, HOT_VALUE, HotNode, Winnings},
+    },
 };
 
 const ITER_PRINT: usize = 1_000_000;
@@ -82,114 +85,6 @@ pub fn as_bytes<T: Copy>(v: &T) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v as *const T as *const u8, size_of::<T>()) }
 }
 
-/// 16-bit block floating point: value = mantissa * UNIT * 2^shift
-#[repr(C, align(16))]
-#[derive(Default, Clone, Copy, Serialize, Deserialize)]
-pub struct InfosetData {
-    regret: [i16; MAX_ACTIONS],
-    strategy: [u16; MAX_ACTIONS],
-    regret_shift: u8,
-    strategy_shift: u8,
-}
-
-const REGRET_UNIT_LOG2: u64 = 6; // 1/64
-const STRATEGY_UNIT_LOG2: u64 = 10; // 1/1024
-
-/// Adds `delta` (true units) to mantissas sharing exponent `shift`, with stochastic rounding
-/// so small increments survive in expectation. Rescales so the largest |mantissa| stays
-/// within (limit / 4, limit], keeping precision without overflowing.
-#[inline]
-fn block_add(
-    mantissas: [i32; MAX_ACTIONS],
-    shift: &mut u8,
-    delta: &[f64; MAX_ACTIONS],
-    actions: usize,
-    unit_log2: u64,
-    limit: f64,
-    rng: &mut impl Rng,
-) -> [i32; MAX_ACTIONS] {
-    // 1 / (unit * 2^shift) = 2^(unit_log2 - shift), exact
-    let inv_scale = f64::from_bits((1023 + unit_log2 - u64::from(*shift)) << 52);
-    let mut values: [f64; MAX_ACTIONS] = std::array::from_fn(|i| {
-        if i < actions {
-            mantissas[i] as f64 + delta[i] * inv_scale
-        } else {
-            0.0
-        }
-    });
-
-    // branch-free rescale black magic using f64 exponents
-    const MANTISSA: u64 = (1 << 52) - 1;
-    let largest = values
-        .iter()
-        .fold(0u64, |m, v| m.max(v.to_bits() & !(1 << 63)));
-
-    let limit = limit.to_bits();
-    let (e_largest, e_limit) = ((largest >> 52) as i64, (limit >> 52) as i64);
-    let (m_largest, m_limit) = (largest & MANTISSA, limit & MANTISSA);
-
-    // fewest halvings k with largest * 2^-k <= limit
-    let halve = (e_largest - e_limit + i64::from(m_largest > m_limit)).max(0);
-    // fewest doublings j with largest * 2^j * 4 >= limit, capped by the shift (0 if halving)
-    let double =
-        (e_limit - e_largest - 2 + i64::from(m_largest < m_limit)).clamp(0, i64::from(*shift));
-
-    let steps = double - halve;
-    *shift = (i64::from(*shift) - steps) as u8;
-
-    let factor = f64::from_bits(((1023 + steps) as u64) << 52);
-    values = values.map(|v| v * factor);
-
-    // one draw, 21 random bits per lane
-    let bits = rng.next_u64();
-    std::array::from_fn(|i| {
-        let u = ((bits >> (21 * i)) & 0x1F_FFFF) as f64 * (1.0 / (1u64 << 21) as f64);
-        (values[i] + u).floor() as i32
-    })
-}
-
-impl InfosetData {
-    /// Regrets up to a common positive factor (only ratios and signs are meaningful).
-    #[inline]
-    fn regrets(&self) -> Actions {
-        self.regret.map(|m| m as f32)
-    }
-
-    /// Strategy sums up to a common positive factor.
-    #[inline]
-    pub fn strategies(&self) -> Actions {
-        self.strategy.map(|m| m as f32)
-    }
-
-    #[inline]
-    fn add_regret(&mut self, delta: &[f64; MAX_ACTIONS], actions: usize, rng: &mut impl Rng) {
-        let m = block_add(
-            self.regret.map(i32::from),
-            &mut self.regret_shift,
-            delta,
-            actions,
-            REGRET_UNIT_LOG2,
-            32000.0,
-            rng,
-        );
-        self.regret = m.map(|x| x.clamp(i16::MIN as i32, i16::MAX as i32) as i16);
-    }
-
-    #[inline]
-    fn add_strategy(&mut self, delta: &[f64; MAX_ACTIONS], actions: usize, rng: &mut impl Rng) {
-        let m = block_add(
-            self.strategy.map(i32::from),
-            &mut self.strategy_shift,
-            delta,
-            actions,
-            STRATEGY_UNIT_LOG2,
-            65000.0,
-            rng,
-        );
-        self.strategy = m.map(|x| x.clamp(0, u16::MAX as i32) as u16);
-    }
-}
-
 fn adjust_sign(x: f64, stm: Player, child_stm: Player) -> f64 {
     if stm != child_stm { -x } else { x }
 }
@@ -200,139 +95,9 @@ pub fn read_u64(reader: &mut impl Read) -> io::Result<u64> {
     Ok(u64::from_le_bytes(bytes))
 }
 
-#[inline]
-fn sample_regrets(data: &InfosetData, actions: usize, bits: u32) -> usize {
-    const _: () = assert!(MAX_ACTIONS == 3);
-
-    // unrolled for actions
-    let w = data.regret.map(|r| i32::from(r).max(0) as u64);
-    let sum = w[0] + w[1] + w[2];
-
-    let (total, c0, c1) = if sum == 0 {
-        (actions as u64, 1, 2)
-    } else {
-        (sum, w[0], w[0] + w[1])
-    };
-
-    let draw = (u64::from(bits) * total) >> 32;
-
-    if draw < c0 {
-        0
-    } else if draw < c1 {
-        1
-    } else {
-        actions - 1
-    }
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, PartialOrd)]
-enum Winnings {
-    None,
-    Value([i16; Player::COUNT]),
-    BBValue([i16; Player::COUNT]),
-}
-
-/// Note that the history is encapsulated in the children *pointers
-#[derive(Copy, Clone, Serialize, Deserialize)]
-pub struct BettingNode {
-    /// indices of action childs
-    pub(crate) children: [usize; MAX_ACTIONS],
-    /// base index into policies. add `group * street_stride[street]` (group-major per street).
-    pub(crate) policy_offset: usize,
-    // metadata //
-    winnings: Winnings,
-    stm: Player,
-    pub(crate) street: Street,
-    actions: usize,
-}
-
-impl BettingNode {
-    pub fn is_terminal(&self) -> bool {
-        self.winnings != Winnings::None
-    }
-}
-
 /// L2 prefetches of the next deal's slabs per visited node
 const LOOKAHEAD_PER_NODE: usize = 8;
 const LOOKAHEAD_RANGES: usize = Player::COUNT * (Street::COUNT - 1);
-
-#[derive(Clone, Copy, Default)]
-#[repr(C, align(8))]
-struct HotNode {
-    /// children 1 and 2 because child 0 is always `index + 1`
-    right: [u16; MAX_ACTIONS - 1],
-    /// if non-terminal: local policy id within its street. if terminal: BB winnings (SB = -BB)
-    data: u16,
-    /// HOT_* kind | actions << 2
-    kind_actions: u8,
-    /// stm * Street::COUNT + street the flattened `EngineGroupCache` index
-    slot: u8,
-}
-
-const HOT_INNER: u8 = 0;
-const HOT_VALUE: u8 = 1;
-const HOT_BB_VALUE: u8 = 2;
-
-impl HotNode {
-    fn new(index: usize, node: &BettingNode, street_base: &[usize; Street::COUNT]) -> Self {
-        let zero_sum = |w: [i16; 2]| {
-            assert_eq!(w[0], -w[1]);
-            w[0] as u16
-        };
-
-        let (kind, data) = match node.winnings {
-            Winnings::None => (
-                HOT_INNER,
-                u16::try_from(node.policy_offset - street_base[node.street as usize]).unwrap(),
-            ),
-            Winnings::Value(w) => (HOT_VALUE, zero_sum(w)),
-            Winnings::BBValue(w) => (HOT_BB_VALUE, zero_sum(w)),
-        };
-
-        let mut right = [u16::MAX; MAX_ACTIONS - 1];
-        if node.actions > 0 {
-            assert_eq!(node.children[0], index + 1);
-        }
-        for i in 1..node.actions {
-            right[i - 1] = u16::try_from(node.children[i]).unwrap();
-        }
-
-        Self {
-            right,
-            data,
-            kind_actions: kind | (node.actions as u8) << 2,
-            slot: (node.stm as usize * Street::COUNT + node.street as usize) as u8,
-        }
-    }
-
-    #[inline]
-    fn kind(&self) -> u8 {
-        self.kind_actions & 0b11
-    }
-
-    #[inline]
-    fn actions(&self) -> usize {
-        usize::from(self.kind_actions >> 2)
-    }
-
-    #[inline]
-    fn street(&self) -> usize {
-        usize::from(self.slot) % Street::COUNT
-    }
-
-    #[inline]
-    fn stm(&self) -> usize {
-        usize::from(self.slot) / Street::COUNT
-    }
-
-    #[inline]
-    fn winnings(&self) -> [i16; 2] {
-        debug_assert!(self.kind() != HOT_INNER);
-
-        let bb = self.data as i16;
-        [bb, -bb]
-    }
-}
 
 pub struct Solver {
     pub(crate) nodes: Vec<BettingNode>,
@@ -407,28 +172,28 @@ impl Solver {
             };
 
             // only winnings is important
-            self.nodes.push(BettingNode {
-                children: [usize::MAX; MAX_ACTIONS],
-                policy_offset: usize::MAX,
+            self.nodes.push(BettingNode::new(
+                [usize::MAX; MAX_ACTIONS],
+                usize::MAX,
                 winnings,
-                stm: Player::BB,
-                street: Street::Preflop,
-                actions: 0,
-            });
+                Player::BB,
+                Street::Preflop,
+                0,
+            ));
 
             return self.nodes.len() - 1;
         }
 
         let actions = board.get_actions();
         let node_id = self.nodes.len();
-        self.nodes.push(BettingNode {
-            children: [usize::MAX; MAX_ACTIONS],
-            policy_offset: usize::MAX, // assigned by layout_policies
-            winnings: Winnings::None,
-            stm: board.stm(),
-            street: board.street(),
-            actions: actions.len(),
-        });
+        self.nodes.push(BettingNode::new(
+            [usize::MAX; MAX_ACTIONS],
+            usize::MAX, // assigned by layout_policies
+            Winnings::None,
+            board.stm(),
+            board.street(),
+            actions.len(),
+        ));
 
         for (i, action) in actions.iter().enumerate() {
             let mut new_board = board.clone();
@@ -511,46 +276,6 @@ impl Solver {
     }
 
     #[inline]
-    fn regret_matching(
-        &mut self,
-        data: &InfosetData,
-        actions: usize,
-        _rng: &mut impl Rng,
-    ) -> Actions {
-        let positive = data.regret.map(|r| i32::from(r).max(0));
-        let sum = positive.iter().sum::<i32>();
-
-        // branch free uniform sampling
-        let uniform = -i32::from(sum == 0);
-        let total = (sum & !uniform) | (actions as i32 & uniform);
-
-        let mut lane = 0;
-        let weights = positive.map(|p| {
-            let w = (p & !uniform) | (i32::from(lane < actions) & uniform);
-            lane += 1;
-            w
-        });
-
-        let total = total as f32;
-        weights.map(|w| w as f32 / total)
-    }
-
-    #[inline]
-    fn average_strategy(&self, data: &InfosetData, actions: usize) -> Actions {
-        let strategies = data.strategies();
-        let total: f64 = strategies[..actions].iter().map(|x| *x as f64).sum();
-        let mut strategy = [0.0; MAX_ACTIONS];
-        if total < f64::EPSILON {
-            strategy[..actions].fill(1.0 / actions as f32);
-        } else {
-            for i in 0..actions {
-                strategy[i] = (strategies[i] as f64 / total) as f32;
-            }
-        }
-        strategy
-    }
-
-    #[inline]
     fn policy(&self, node: usize, group: usize) -> &InfosetData {
         &self.policies[self.policy_index(node, group)]
     }
@@ -567,9 +292,8 @@ impl Solver {
         if node.kind() == HOT_INNER {
             let street = node.street();
             let child_group = group_cache.get_slot(usize::from(node.slot));
-            let policy_offset = self.street_base[street]
-                + usize::from(node.data)
-                + child_group * self.street_stride[street];
+            let policy_offset =
+                self.street_base[street] + node.policy() + child_group * self.street_stride[street];
 
             #[cfg(target_arch = "x86_64")]
             {
@@ -690,11 +414,7 @@ impl Solver {
         let stm = Player::ALL[node.stm()];
         let street = node.street();
         let actions = node.actions();
-        let children = [
-            node_index + 1,
-            usize::from(node.right[0]),
-            usize::from(node.right[1]),
-        ];
+        let children = node.children(node_index);
 
         // prefetch early, also for sampled path
         for &child in &children[..actions] {
@@ -703,10 +423,10 @@ impl Solver {
 
         let group = group_cache.get_slot(usize::from(node.slot));
         let policy_index =
-            self.street_base[street] + usize::from(node.data) + group * self.street_stride[street];
+            self.street_base[street] + node.policy() + group * self.street_stride[street];
 
         let data = self.policies[policy_index];
-        let strategy = self.regret_matching(&data, actions, rng);
+        let strategy = data.regret_matching(actions);
 
         let value: f64;
         if stm != responder {
@@ -715,7 +435,7 @@ impl Solver {
             let sampled = if (bits as u32 as u64) < EXPLORE_EPS_U32 {
                 (((bits >> 32) * actions as u64) >> 32) as usize
             } else {
-                sample_regrets(&data, actions, (bits >> 32) as u32)
+                data.sample_regrets(actions, (bits >> 32) as u32)
             };
             value = self.mc_cfr(responder, base_board, children[sampled], group_cache, rng);
 
@@ -817,7 +537,7 @@ impl Solver {
     const CHECKPOINT_BUFFER_SIZE: usize = 64 * 1024;
 
     // do this because `InfosetData` is 16 byte padded
-    const CHECKPOINT_ENTRY_BYTES: usize = std::mem::offset_of!(InfosetData, strategy_shift) + 1;
+    const CHECKPOINT_ENTRY_BYTES: usize = INFOSET_DATA_UNALIGNED + 1;
 
     fn save(&self, filename: &str) {
         let writer = BufWriter::with_capacity(
@@ -934,7 +654,7 @@ impl Solver {
 
         let actions = board.get_actions().len();
         purify(
-            self.average_strategy(self.policy(node, group), actions),
+            self.policy(node, group).average_strategy(actions),
             actions,
             self.play_threshold,
         )
