@@ -58,3 +58,23 @@ Modules
 - `group` for infoset groups
 - `solver` cfr engine
 - `ver` hacky version control
+
+
+## Optimizations
+perf
+- fixed point infoset + regret matching/sampling
+- grouped index layout
+- (lookahead) prefetching
+- texture equity, group cache
+- zstd level 1 + bitmask saves
+- 350'000 iters/s M4 pro
+- precompute betting tree
+
+algo
+- mccfr
+- eps sampling
+- discounted cfr
+- later street heavy groups
+- equity distribution groups
+- e-means clustering
+- suit dedup hand+community indices

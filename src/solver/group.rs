@@ -33,6 +33,11 @@ impl EngineGroupCache {
     pub fn get_raw(&self, stm: usize, street: usize) -> usize {
         self.cache[stm][street]
     }
+
+    #[inline]
+    pub fn get_slot(&self, slot: usize) -> usize {
+        self.cache.as_flattened()[slot]
+    }
 }
 
 pub struct EngineGroups {

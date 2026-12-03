@@ -118,17 +118,27 @@ fn block_add(
         }
     });
 
-    let mut largest = values.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    while largest > limit {
-        *shift += 1;
-        largest *= 0.5;
-        values = values.map(|v| v * 0.5);
-    }
-    while *shift > 0 && largest * 4.0 < limit {
-        *shift -= 1;
-        largest *= 2.0;
-        values = values.map(|v| v * 2.0);
-    }
+    // branch-free rescale black magic using f64 exponents
+    const MANTISSA: u64 = (1 << 52) - 1;
+    let largest = values
+        .iter()
+        .fold(0u64, |m, v| m.max(v.to_bits() & !(1 << 63)));
+
+    let limit = limit.to_bits();
+    let (e_largest, e_limit) = ((largest >> 52) as i64, (limit >> 52) as i64);
+    let (m_largest, m_limit) = (largest & MANTISSA, limit & MANTISSA);
+
+    // fewest halvings k with largest * 2^-k <= limit
+    let halve = (e_largest - e_limit + i64::from(m_largest > m_limit)).max(0);
+    // fewest doublings j with largest * 2^j * 4 >= limit, capped by the shift (0 if halving)
+    let double =
+        (e_limit - e_largest - 2 + i64::from(m_largest < m_limit)).clamp(0, i64::from(*shift));
+
+    let steps = double - halve;
+    *shift = (i64::from(*shift) - steps) as u8;
+
+    let factor = f64::from_bits(((1023 + steps) as u64) << 52);
+    values = values.map(|v| v * factor);
 
     // one draw, 21 random bits per lane
     let bits = rng.next_u64();
@@ -191,24 +201,28 @@ pub fn read_u64(reader: &mut impl Read) -> io::Result<u64> {
 }
 
 #[inline]
-fn sample_regrets(data: &InfosetData, actions: usize, rng: &mut impl Rng) -> usize {
-    let mut weights = data.regret.map(|r| i32::from(r).max(0) as u64);
-    let mut total: u64 = weights.iter().sum();
-    if total == 0 {
-        weights = [1; MAX_ACTIONS];
-        total = actions as u64;
-    }
-    let draw = ((rng.next_u64() >> 32) * total) >> 32;
+fn sample_regrets(data: &InfosetData, actions: usize, bits: u32) -> usize {
+    const _: () = assert!(MAX_ACTIONS == 3);
 
-    let mut cumulative = 0;
-    for i in 0..actions {
-        cumulative += weights[i];
-        if draw < cumulative {
-            return i;
-        }
-    }
+    // unrolled for actions
+    let w = data.regret.map(|r| i32::from(r).max(0) as u64);
+    let sum = w[0] + w[1] + w[2];
 
-    actions - 1
+    let (total, c0, c1) = if sum == 0 {
+        (actions as u64, 1, 2)
+    } else {
+        (sum, w[0], w[0] + w[1])
+    };
+
+    let draw = (u64::from(bits) * total) >> 32;
+
+    if draw < c0 {
+        0
+    } else if draw < c1 {
+        1
+    } else {
+        actions - 1
+    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, PartialOrd)]
@@ -243,16 +257,16 @@ const LOOKAHEAD_PER_NODE: usize = 8;
 const LOOKAHEAD_RANGES: usize = Player::COUNT * (Street::COUNT - 1);
 
 #[derive(Clone, Copy, Default)]
-#[repr(C, align(16))]
+#[repr(C, align(8))]
 struct HotNode {
-    children: [u16; MAX_ACTIONS],
-    /// HOT_* kind
-    kind: u8,
-    stm: u8,
-    street: u8,
-    actions: u8,
-    /// non-terminal: policy offset. terminal: winnings as two i16 (BB low, SB high)
-    data: u32,
+    /// children 1 and 2 because child 0 is always `index + 1`
+    right: [u16; MAX_ACTIONS - 1],
+    /// if non-terminal: local policy id within its street. if terminal: BB winnings (SB = -BB)
+    data: u16,
+    /// HOT_* kind | actions << 2
+    kind_actions: u8,
+    /// stm * Street::COUNT + street the flattened `EngineGroupCache` index
+    slot: u8,
 }
 
 const HOT_INNER: u8 = 0;
@@ -260,34 +274,63 @@ const HOT_VALUE: u8 = 1;
 const HOT_BB_VALUE: u8 = 2;
 
 impl HotNode {
-    fn new(node: &BettingNode) -> Self {
-        let pack = |w: [i16; 2]| (w[0] as u16 as u32) | ((w[1] as u16 as u32) << 16);
-        let (kind, data) = match node.winnings {
-            Winnings::None => (HOT_INNER, u32::try_from(node.policy_offset).unwrap()),
-            Winnings::Value(w) => (HOT_VALUE, pack(w)),
-            Winnings::BBValue(w) => (HOT_BB_VALUE, pack(w)),
+    fn new(index: usize, node: &BettingNode, street_base: &[usize; Street::COUNT]) -> Self {
+        let zero_sum = |w: [i16; 2]| {
+            assert_eq!(w[0], -w[1]);
+            w[0] as u16
         };
 
-        let mut children = [u16::MAX; MAX_ACTIONS];
-        for i in 0..node.actions {
-            children[i] = u16::try_from(node.children[i]).unwrap();
+        let (kind, data) = match node.winnings {
+            Winnings::None => (
+                HOT_INNER,
+                u16::try_from(node.policy_offset - street_base[node.street as usize]).unwrap(),
+            ),
+            Winnings::Value(w) => (HOT_VALUE, zero_sum(w)),
+            Winnings::BBValue(w) => (HOT_BB_VALUE, zero_sum(w)),
+        };
+
+        let mut right = [u16::MAX; MAX_ACTIONS - 1];
+        if node.actions > 0 {
+            assert_eq!(node.children[0], index + 1);
+        }
+        for i in 1..node.actions {
+            right[i - 1] = u16::try_from(node.children[i]).unwrap();
         }
 
         Self {
-            children,
-            kind,
-            stm: node.stm as u8,
-            street: node.street as u8,
-            actions: node.actions as u8,
+            right,
             data,
+            kind_actions: kind | (node.actions as u8) << 2,
+            slot: (node.stm as usize * Street::COUNT + node.street as usize) as u8,
         }
     }
 
     #[inline]
-    fn winnings(&self) -> [i16; 2] {
-        debug_assert!(self.kind != HOT_INNER);
+    fn kind(&self) -> u8 {
+        self.kind_actions & 0b11
+    }
 
-        [self.data as u16 as i16, (self.data >> 16) as u16 as i16]
+    #[inline]
+    fn actions(&self) -> usize {
+        usize::from(self.kind_actions >> 2)
+    }
+
+    #[inline]
+    fn street(&self) -> usize {
+        usize::from(self.slot) % Street::COUNT
+    }
+
+    #[inline]
+    fn stm(&self) -> usize {
+        usize::from(self.slot) / Street::COUNT
+    }
+
+    #[inline]
+    fn winnings(&self) -> [i16; 2] {
+        debug_assert!(self.kind() != HOT_INNER);
+
+        let bb = self.data as i16;
+        [bb, -bb]
     }
 }
 
@@ -433,7 +476,9 @@ impl Solver {
         }
         self.street_stride = stride;
         self.street_base = street_base;
-        self.hot = self.nodes.iter().map(HotNode::new).collect();
+        self.hot = (self.nodes.iter().enumerate())
+            .map(|(i, node)| HotNode::new(i, node, &street_base))
+            .collect();
         base
     }
 
@@ -473,15 +518,21 @@ impl Solver {
         _rng: &mut impl Rng,
     ) -> Actions {
         let positive = data.regret.map(|r| i32::from(r).max(0));
-        let total = positive.iter().sum::<i32>();
-        let mut strategy = [0.0; MAX_ACTIONS];
-        if total == 0 {
-            strategy[..actions].fill(1.0 / actions as f32);
-        } else {
-            let total = total as f32;
-            strategy = positive.map(|p| p as f32 / total);
-        }
-        strategy
+        let sum = positive.iter().sum::<i32>();
+
+        // branch free uniform sampling
+        let uniform = -i32::from(sum == 0);
+        let total = (sum & !uniform) | (actions as i32 & uniform);
+
+        let mut lane = 0;
+        let weights = positive.map(|p| {
+            let w = (p & !uniform) | (i32::from(lane < actions) & uniform);
+            lane += 1;
+            w
+        });
+
+        let total = total as f32;
+        weights.map(|w| w as f32 / total)
     }
 
     #[inline]
@@ -513,10 +564,13 @@ impl Solver {
     #[inline]
     fn prefetch(&self, child_node: usize, group_cache: &EngineGroupCache) {
         let node = &self.hot[child_node];
-        if node.kind == HOT_INNER {
-            let street = node.street as usize;
-            let child_group = group_cache.get_raw(node.stm as usize, street);
-            let policy_offset = node.data as usize + child_group * self.street_stride[street];
+        if node.kind() == HOT_INNER {
+            let street = node.street();
+            let child_group = group_cache.get_slot(usize::from(node.slot));
+            let policy_offset = self.street_base[street]
+                + usize::from(node.data)
+                + child_group * self.street_stride[street];
+
             #[cfg(target_arch = "x86_64")]
             {
                 unsafe {
@@ -589,6 +643,7 @@ impl Solver {
         }
     }
 
+    #[inline(always)]
     fn mc_cfr(
         &mut self,
         responder: Player,
@@ -602,9 +657,9 @@ impl Solver {
         let node = self.hot[node_index];
 
         // terminal
-        if node.kind != HOT_INNER {
+        if node.kind() != HOT_INNER {
             let winnings = node.winnings();
-            let winnings = if node.kind == HOT_VALUE {
+            let winnings = if node.kind() == HOT_VALUE {
                 winnings
             } else {
                 match base_board.expert_showdown() {
@@ -617,30 +672,50 @@ impl Solver {
             return winnings[responder as usize] as f64;
         }
 
+        self.mc_cfr_nonterminal(responder, base_board, node_index, node, group_cache, rng)
+    }
+
+    #[inline(never)]
+    fn mc_cfr_nonterminal(
+        &mut self,
+        responder: Player,
+        base_board: &Board,
+        node_index: usize,
+        node: HotNode,
+        group_cache: &EngineGroupCache,
+        rng: &mut impl Rng,
+    ) -> f64 {
         self.prefetch_ahead();
 
-        let stm = Player::ALL[node.stm as usize];
-        let street = node.street as usize;
-        let actions = node.actions as usize;
-        let children = node.children.map(usize::from);
+        let stm = Player::ALL[node.stm()];
+        let street = node.street();
+        let actions = node.actions();
+        let children = [
+            node_index + 1,
+            usize::from(node.right[0]),
+            usize::from(node.right[1]),
+        ];
 
         // prefetch early, also for sampled path
         for &child in &children[..actions] {
             self.prefetch(child, group_cache);
         }
 
-        let group = group_cache.get_raw(node.stm as usize, street);
-        let policy_index = node.data as usize + group * self.street_stride[street];
+        let group = group_cache.get_slot(usize::from(node.slot));
+        let policy_index =
+            self.street_base[street] + usize::from(node.data) + group * self.street_stride[street];
 
         let data = self.policies[policy_index];
         let strategy = self.regret_matching(&data, actions, rng);
 
         let value: f64;
         if stm != responder {
-            let sampled = if (rng.next_u32() as u64) < EXPLORE_EPS_U32 {
-                ((rng.next_u32() as u64 * actions as u64) >> 32) as usize
+            // lower for eps upper for rng
+            let bits = rng.next_u64();
+            let sampled = if (bits as u32 as u64) < EXPLORE_EPS_U32 {
+                (((bits >> 32) * actions as u64) >> 32) as usize
             } else {
-                sample_regrets(&data, actions, rng)
+                sample_regrets(&data, actions, (bits >> 32) as u32)
             };
             value = self.mc_cfr(responder, base_board, children[sampled], group_cache, rng);
 
